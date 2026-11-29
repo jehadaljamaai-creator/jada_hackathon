@@ -14,12 +14,19 @@ create table if not exists public.events (
   scale         int  not null default 5 check (scale between 3 and 10),
   status        text not null default 'draft' check (status in ('draft', 'open', 'closed')),
   live_visible  boolean not null default true,
-  reveal        int  not null default 0 check (reveal between 0 and 3),
+  reveal        int  not null default 0 check (reveal between 0 and 7),
   criteria      jsonb not null default '[]'::jsonb,   -- [{key, label, desc, weight}]
   teams         jsonb not null default '[]'::jsonb,   -- [{id, name}]
   created_at    timestamptz not null default now(),
   updated_at    timestamptz not null default now()
 );
+
+-- عدد الفائزين (3 أو 5 أو 7) والكشف التدريجي حتى 7 مراكز
+alter table public.events add column if not exists winners_count int not null default 3;
+alter table public.events drop constraint if exists events_winners_count_check;
+alter table public.events add constraint events_winners_count_check check (winners_count in (3, 5, 7));
+alter table public.events drop constraint if exists events_reveal_check;
+alter table public.events add constraint events_reveal_check check (reveal between 0 and 7);
 
 create table if not exists public.judges (
   id         uuid primary key default gen_random_uuid(),
@@ -44,6 +51,11 @@ create table if not exists public.scores (
   constraint scores_one_per_judge_team unique (event_id, judge_id, team_id)
 );
 create index if not exists scores_event_idx on public.scores(event_id);
+-- قفل التقييم بعد حفظه: لا يُعدَّل إلا بعد موافقة المنظّم على طلب المحكّم
+alter table public.scores add column if not exists unlocked       boolean not null default false;
+alter table public.scores add column if not exists edit_requested boolean not null default false;
+alter table public.scores add column if not exists request_note   text not null default '';
+alter table public.scores add column if not exists requested_at   timestamptz;
 
 create table if not exists public.settings (
   id             int primary key default 1 check (id = 1),
@@ -104,7 +116,7 @@ begin
   if not admin_view and p_event_id is distinct from (select current_event from settings where id = 1) then
     return null;
   end if;
-  full_access := admin_view or e.live_visible;
+  full_access := admin_view or e.live_visible or e.reveal >= e.winners_count;
 
   res := (
     with crit as (
@@ -185,11 +197,11 @@ begin
                  from agg where n = 0), '[]'::jsonb) else null end,
       'winners', coalesce((
                  select jsonb_agg(
-                   case when admin_view or e.reveal >= 4 - w.place
+                   case when admin_view or e.reveal >= e.winners_count + 1 - w.place
                      then jsonb_build_object('place', w.place, 'id', w.id, 'name', w.name, 'score', w.score, 'yes', w.yes, 'n', w.n)
                      else jsonb_build_object('place', w.place, 'hidden', true) end
                    order by w.place)
-                 from placed w where w.place <= 3), '[]'::jsonb),
+                 from placed w where w.place <= e.winners_count), '[]'::jsonb),
       'scored_count', (select count(*) from ranked)
     )
   );
@@ -210,7 +222,7 @@ begin
   return jsonb_build_object(
     'event', jsonb_build_object(
       'id', e.id, 'name', e.name, 'city', e.city, 'event_date', e.event_date, 'scale', e.scale,
-      'status', e.status, 'live_visible', e.live_visible, 'reveal', e.reveal,
+      'status', e.status, 'live_visible', e.live_visible, 'reveal', e.reveal, 'winners_count', e.winners_count,
       'criteria', e.criteria, 'teams', e.teams,
       'judges', coalesce((select jsonb_agg(name order by position, name) from judges where event_id = e.id), '[]'::jsonb)
     ),
@@ -236,7 +248,8 @@ begin
       'id', e.id, 'name', e.name, 'city', e.city, 'event_date', e.event_date, 'scale', e.scale,
       'status', e.status, 'criteria', e.criteria, 'teams', e.teams),
     'scores', coalesce((
-      select jsonb_object_agg(team_id, jsonb_build_object('v', vals, 'worthy', worthy, 'note', note, 'at', updated_at))
+      select jsonb_object_agg(team_id, jsonb_build_object('v', vals, 'worthy', worthy, 'note', note, 'at', updated_at,
+               'unlocked', unlocked, 'requested', edit_requested))
       from scores where judge_id = j.id), '{}'::jsonb)
   );
 end;
@@ -249,12 +262,14 @@ returns jsonb
 language plpgsql volatile security definer set search_path = public
 as $$
 declare
-  j judges; e events; c jsonb; k text; v numeric; clean jsonb := '{}'::jsonb;
+  j judges; e events; c jsonb; k text; v numeric; clean jsonb := '{}'::jsonb; prev scores;
 begin
   select * into j from judges where code = p_code;
   if not found then raise exception 'invalid_code'; end if;
   select * into e from events where id = j.event_id;
   if e.status <> 'open' then raise exception 'not_open'; end if;
+  select * into prev from scores where event_id = e.id and judge_id = j.id and team_id = p_team_id;
+  if found and not prev.unlocked then raise exception 'locked'; end if;
   if not exists (select 1 from jsonb_array_elements(e.teams) t where t ->> 'id' = p_team_id) then
     raise exception 'bad_team';
   end if;
@@ -273,8 +288,27 @@ begin
   values (e.id, j.id, j.name, p_team_id, clean, p_worthy, left(coalesce(p_note, ''), 1000), now())
   on conflict (event_id, judge_id, team_id) do update
     set vals = excluded.vals, worthy = excluded.worthy, note = excluded.note,
-        judge_name = excluded.judge_name, updated_at = now();
+        judge_name = excluded.judge_name, updated_at = now(),
+        unlocked = false, edit_requested = false, request_note = '', requested_at = null;
   return jsonb_build_object('ok', true, 'at', now());
+end;
+$$;
+
+create or replace function public.request_edit(p_code text, p_team_id text, p_note text default '')
+returns jsonb
+language plpgsql volatile security definer set search_path = public
+as $$
+declare j judges; e events; n int;
+begin
+  select * into j from judges where code = p_code;
+  if not found then raise exception 'invalid_code'; end if;
+  select * into e from events where id = j.event_id;
+  if e.status <> 'open' then raise exception 'not_open'; end if;
+  update scores set edit_requested = true, requested_at = now(), request_note = left(coalesce(p_note, ''), 300)
+   where event_id = e.id and judge_id = j.id and team_id = p_team_id and not unlocked;
+  get diagnostics n = row_count;
+  if n = 0 then raise exception 'nothing_to_unlock'; end if;
+  return jsonb_build_object('ok', true);
 end;
 $$;
 
@@ -283,11 +317,13 @@ revoke all on function public.public_state() from public;
 revoke all on function public.judge_session(text) from public;
 revoke all on function public.submit_score(text, text, jsonb, boolean, text) from public;
 revoke all on function public.is_admin() from public;
+revoke all on function public.request_edit(text, text, text) from public;
 grant execute on function public.event_results(uuid) to anon, authenticated;
 grant execute on function public.public_state() to anon, authenticated;
 grant execute on function public.judge_session(text) to anon, authenticated;
 grant execute on function public.submit_score(text, text, jsonb, boolean, text) to anon, authenticated;
 grant execute on function public.is_admin() to anon, authenticated;
+grant execute on function public.request_edit(text, text, text) to anon, authenticated;
 
 -- ---------- شعارات المشاريع (Supabase Storage) ----------
 -- مجلد عام للقراءة؛ الرفع والتعديل والحذف للمنظّمين فقط.

@@ -46,6 +46,9 @@
       ok(await sb.storage.from('logos').upload(path, blob, { contentType: blob.type, upsert: true, cacheControl: '31536000' }));
       return sb.storage.from('logos').getPublicUrl(path).data.publicUrl;
     },
+    requestEdit: async (code, teamId, note) => ok(await sb.rpc('request_edit', { p_code: code, p_team_id: teamId, p_note: note || '' })),
+    listEditRequests: async (eventId) => ok(await sb.from('scores').select('id,judge_name,team_id,request_note,requested_at').eq('event_id', eventId).eq('edit_requested', true).order('requested_at')),
+    resolveEdit: async (scoreId, approve) => ok(await sb.from('scores').update(approve ? { unlocked: true, edit_requested: false } : { edit_requested: false, request_note: '' }).eq('id', scoreId)),
     rawScores: async (eventId) => ok(await sb.from('scores').select('judge_name,team_id,vals,worthy,note,updated_at').eq('event_id', eventId).order('judge_name'))
   };
 })();

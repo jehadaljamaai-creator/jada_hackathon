@@ -10,7 +10,9 @@
     { key: 'presentation', label: 'العرض التقديمي', desc: 'وضوح عرض الفكرة أمام لجنة التحكيم وقوة الإقناع.', weight: 20 }
   ];
   const STATUS = { draft: 'مسودة', open: 'التقييم مفتوح', closed: 'التقييم مغلق' };
-  const PLACE = ['', 'المركز الأول', 'المركز الثاني', 'المركز الثالث'];
+  const ORD = ['', 'الأول', 'الثاني', 'الثالث', 'الرابع', 'الخامس', 'السادس', 'السابع'];
+  const PLACE = ORD.map((o) => (o ? 'المركز ' + o : ''));
+  const winnersOf = (e) => ([3, 5, 7].includes(Number(e && e.winners_count)) ? Number(e.winners_count) : 3);
   const LEVELS5 = ['ضعيف', 'مقبول', 'جيد', 'جيد جداً', 'ممتاز'];
   const levelOf = (v, scale) => v == null ? 'لم يُحدَّد بعد' : LEVELS5[Math.min(4, Math.max(0, Math.ceil(v / scale * 5) - 1))];
 
@@ -21,7 +23,7 @@
     pub: null, pubErr: false,          // public_state
     js: null, jsErr: null,             // judge_session
     selTeam: null, drafts: {}, dragging: false, deferred: false,
-    user: null, isAdmin: false, admin: { events: [], current: null, viewId: null, judges: {}, results: {} },
+    user: null, isAdmin: false, admin: { events: [], current: null, viewId: null, judges: {}, results: {}, requests: {} },
     adminDraft: null, adminDirty: false, lastReveal: null, loaded: false
   };
 
@@ -130,7 +132,9 @@
       a.events = events || []; a.current = current;
       if (!a.viewId || !a.events.some((e) => e.id === a.viewId)) a.viewId = a.current || (a.events[0] && a.events[0].id) || null;
       if (a.viewId) {
-        const tasks = [API.eventResults(a.viewId).then((r) => { a.results[a.viewId] = r; })];
+        const vid = a.viewId;
+        const tasks = [API.eventResults(vid).then((r) => { a.results[vid] = r; }),
+          API.listEditRequests(vid).then((r) => { a.requests[vid] = r || []; }).catch(() => { a.requests[vid] = []; })];
         if (full || !a.judges[a.viewId]) tasks.push(API.listJudges(a.viewId).then((j) => { a.judges[a.viewId] = j || []; }));
         await Promise.all(tasks);
       }
@@ -179,6 +183,11 @@
       chip.append(el('label', { class: 'view-as' }, 'عرض:', sel));
     }
     $('#adminTab').hidden = !S.isAdmin;
+    // Judges (and anyone on the judge pages) see no navigation to results; organizers keep the tabs.
+    const tabs = document.querySelector('.tabs'); if (tabs) tabs.hidden = S.route === 'judge' && !S.isAdmin;
+    const brand = document.querySelector('.brand'); if (brand) brand.setAttribute('href', S.code ? '#j-' + S.code : '#judge');
+    const nReq = S.isAdmin ? ((S.admin.requests[S.admin.viewId] || []).length) : 0;
+    $('#adminTab').textContent = nReq ? 'الإدارة (' + nReq + ')' : 'الإدارة';
     document.querySelectorAll('.tab').forEach((t) => {
       if (t.dataset.route === S.route) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
     });
@@ -221,7 +230,7 @@
       el('div', { class: 'jh-text' },
         el('span', { class: 'muted small', text: 'صفحة المحكّم · ' + e.name }),
         el('h1', { text: 'أهلاً ' + me.name }),
-        el('p', { class: 'lead', text: total && done === total ? 'أكملت تقييم جميع المشاريع، شكراً لك. يمكنك مراجعة تقييماتك وتعديلها ما دام التقييم مفتوحاً.' : 'حرّك الشريط أو اضغط على الرقم لكل معيار، ثم احفظ وانتقل إلى المشروع التالي.' })),
+        el('p', { class: 'lead', text: total && done === total ? 'أكملت تقييم جميع المشاريع، شكراً لك. تقييماتك معتمدة؛ لتعديل أي منها أرسل طلباً للمنظّم.' : 'حرّك الشريط أو اضغط على الرقم لكل معيار، ثم اعتمد التقييم. بعد الاعتماد لا يُعدَّل التقييم إلا بموافقة المنظّم.' })),
       progressRing(done, total)));
 
     if (!open) page.append(el('div', { class: 'notice' }, el('p', { text: e.status === 'closed' ? 'أُغلق باب التقييم. يمكنك مراجعة تقييماتك فقط.' : 'لم يُفتح باب التقييم بعد. ستتمكن من التقييم فور فتحه، والصفحة تتحدّث تلقائياً.' })));
@@ -234,9 +243,12 @@
     const layout = el('div', { class: 'judge-layout' });
     const list = el('div', { class: 'team-list', role: 'list', 'aria-label': 'المشاريع' });
     e.teams.forEach((t, i) => {
-      const fin = !!myScores[t.id];
+      const sv = myScores[t.id];
+      const fin = !!sv;
       const dr = S.drafts[e.id + ':' + t.id];
-      const state = fin ? (dr && dr.dirty ? 'تعديل غير محفوظ' : '✓ تم التقييم') : (dr && dr.dirty ? 'مسودة' : 'لم يُقيّم بعد');
+      const state = !fin ? (dr && dr.dirty ? 'مسودة' : 'لم يُقيّم بعد')
+        : sv.unlocked ? (dr && dr.dirty ? 'تعديل غير محفوظ' : '✎ مفتوح للتعديل')
+        : sv.requested ? '⏳ طلب تعديل مُرسل' : '🔒 معتمد';
       list.append(el('button', {
         type: 'button', class: 'team-btn' + (fin ? ' done' : ''), role: 'listitem', 'aria-pressed': String(S.selTeam === t.id),
         onclick: () => { S.selTeam = t.id; render(); scrollToForm(); }
@@ -273,10 +285,11 @@
     const team = e.teams[idx];
     const saved = myScores[team.id];
     const key = e.id + ':' + team.id;
-    if (!S.drafts[key]) S.drafts[key] = { v: { ...((saved && saved.v) || {}) }, worthy: saved ? saved.worthy : null, note: (saved && saved.note) || '', dirty: false };
+    const locked = !!(saved && !saved.unlocked);
+    if (locked || !S.drafts[key]) S.drafts[key] = { v: { ...((saved && saved.v) || {}) }, worthy: saved ? saved.worthy : null, note: (saved && saved.note) || '', dirty: false };
     const d = S.drafts[key];
     const scale = Number(e.scale) || 5;
-    const editable = open;
+    const editable = open && !locked;
     const wSum = e.criteria.reduce((s, c) => s + Number(c.weight || 0), 0) || 1;
     const prevT = e.teams[(idx - 1 + e.teams.length) % e.teams.length];
     const nextT = e.teams[(idx + 1) % e.teams.length];
@@ -287,8 +300,30 @@
         el('button', { class: 'btn ghost', type: 'button', 'aria-label': 'المشروع السابق', onclick: () => { S.selTeam = prevT.id; render(); } }, '→'),
         el('button', { class: 'btn ghost', type: 'button', 'aria-label': 'المشروع التالي', onclick: () => { S.selTeam = nextT.id; render(); } }, '←'))));
 
+    if (saved && open) {
+      if (locked && !saved.requested) {
+        const reason = el('textarea', { id: 'editReason-' + team.id, rows: '2', placeholder: 'سبب طلب التعديل (اختياري)' });
+        const reqBtn = el('button', { class: 'btn small', type: 'button', id: 'requestEdit' }, 'طلب تعديل التقييم');
+        reqBtn.addEventListener('click', async () => {
+          reqBtn.disabled = true;
+          try {
+            await API.requestEdit(S.code, team.id, reason.value.trim());
+            S.js.scores = { ...S.js.scores, [team.id]: { ...saved, requested: true } };
+            toast('أُرسل طلب التعديل إلى المنظّم'); render();
+          } catch (err) { toast('تعذّر إرسال الطلب: ' + errCode(err)); reqBtn.disabled = false; }
+        });
+        box.append(el('div', { class: 'lock-note' },
+          el('p', { text: '🔒 اعتُمد تقييمك لهذا الفريق ولا يمكن تعديله إلا بموافقة المنظّم.' }), reason, reqBtn));
+      } else if (locked && saved.requested) {
+        box.append(el('div', { class: 'lock-note pending' }, el('p', { text: '⏳ أُرسل طلب تعديل هذا التقييم، بانتظار موافقة المنظّم. ستُفتح الخانات تلقائياً عند الموافقة.' })));
+      } else if (saved.unlocked) {
+        box.append(el('div', { class: 'lock-note open' }, el('p', { text: '✎ وافق المنظّم على تعديل هذا التقييم. عدّل ثم اعتمد، وسيُقفل مجدداً بعد الحفظ.' })));
+      }
+    }
+
     const totalB = el('b', { class: 'tnum' });
     const saveBtn = el('button', { class: 'btn primary', type: 'button', id: 'saveScore' });
+    let confirmT = null, confirming = false;
     const hint = el('p', { class: 'small muted', style: 'margin:0' });
     const isReady = () => e.criteria.every((c) => Number.isFinite(Number(d.v[c.key]))) && (d.worthy === true || d.worthy === false);
     const refresh = () => {
@@ -297,8 +332,9 @@
       const missing = e.criteria.length - filled.length;
       const noW = !(d.worthy === true || d.worthy === false);
       saveBtn.disabled = !editable || !isReady() || (saved && !d.dirty);
-      saveBtn.textContent = saved ? (d.dirty ? 'حفظ التعديل' : 'محفوظ ✓') : 'حفظ التقييم';
-      hint.textContent = !editable ? (e.status === 'closed' ? '🔒 أُغلق باب التقييم؛ التقييمات للعرض فقط.' : '🔒 الشريط مقفل لأن التقييم لم يُفتح بعد. سيعمل تلقائياً فور فتح المنظّم للتقييم.') : isReady() ? '' : 'أكمل ' + [missing ? missing + ' من المعايير' : '', noW ? 'سؤال الجدارة' : ''].filter(Boolean).join(' و') + ' لتفعيل الحفظ.';
+      saveBtn.classList.toggle('confirm', confirming);
+      saveBtn.textContent = locked ? '🔒 معتمد' : confirming ? 'تأكيد: لا يمكن التعديل بعد الاعتماد' : saved ? (d.dirty ? 'اعتماد التعديل' : 'معتمد ✓') : 'اعتماد التقييم';
+      hint.textContent = locked ? '' : !editable ? (e.status === 'closed' ? '🔒 أُغلق باب التقييم؛ التقييمات للعرض فقط.' : '🔒 الشريط مقفل لأن التقييم لم يُفتح بعد. سيعمل تلقائياً فور فتح المنظّم للتقييم.') : isReady() ? '' : 'أكمل ' + [missing ? missing + ' من المعايير' : '', noW ? 'سؤال الجدارة' : ''].filter(Boolean).join(' و') + ' لتفعيل الحفظ.';
       hint.hidden = !hint.textContent;
     };
     const markDraft = () => {
@@ -385,21 +421,27 @@
     box.append(note);
 
     saveBtn.addEventListener('click', async () => {
+      if (!confirming) {
+        confirming = true; refresh();
+        clearTimeout(confirmT); confirmT = setTimeout(() => { confirming = false; refresh(); }, 5000);
+        return;
+      }
+      clearTimeout(confirmT); confirming = false;
       saveBtn.disabled = true; saveBtn.textContent = 'جارٍ الحفظ…';
       const vals = {}; e.criteria.forEach((c) => { vals[c.key] = Number(d.v[c.key]); });
       try {
         const res = await API.submitScore(S.code, team.id, vals, d.worthy, d.note.trim());
-        S.js.scores = { ...S.js.scores, [team.id]: { v: vals, worthy: d.worthy, note: d.note.trim(), at: res && res.at } };
+        S.js.scores = { ...S.js.scores, [team.id]: { v: vals, worthy: d.worthy, note: d.note.trim(), at: res && res.at, unlocked: false, requested: false } };
         delete S.drafts[key];
-        toast('حُفظ تقييم ' + team.name);
+        toast('اعتُمد تقييم ' + team.name);
         const nxt = e.teams.slice(idx + 1).concat(e.teams.slice(0, idx)).find((t) => !S.js.scores[t.id]);
         if (nxt) S.selTeam = nxt.id;
         render();
         if (nxt) scrollToForm();
       } catch (err) {
         const m = errCode(err);
-        toast(m.includes('not_open') ? 'أُغلق باب التقييم، لم يُحفظ التقييم' : m.includes('invalid_code') ? 'رابطك لم يعد صالحاً، تواصل مع المنظّم' : 'تعذّر الحفظ، تحقق من الاتصال وحاول مرة أخرى');
-        if (m.includes('not_open')) { await loadJudge(); render(); } else refresh();
+        toast(m.includes('locked') ? 'هذا التقييم معتمد ومقفل؛ أرسل طلب تعديل للمنظّم' : m.includes('not_open') ? 'أُغلق باب التقييم، لم يُحفظ التقييم' : m.includes('invalid_code') ? 'رابطك لم يعد صالحاً، تواصل مع المنظّم' : 'تعذّر الحفظ، تحقق من الاتصال وحاول مرة أخرى');
+        if (m.includes('not_open') || m.includes('locked')) { await loadJudge(); render(); } else refresh();
       }
     });
     box.append(el('div', { class: 'form-foot' }, el('span', { class: 'total-preview' }, 'درجة المشروع عندك: ', totalB, ' من 100'), saveBtn), hint);
@@ -447,13 +489,26 @@
       return;
     }
     const notes = tieNotes(R.rows);
-    const board = el('div', { class: 'board', id: 'board' });
+    const N = winnersOf(e);
     const tmap = teamsById(e);
+    const wtop = el('div', { class: 'win-grid top' }), wrest = el('div', { class: 'win-grid rest', style: '--n:' + Math.max(1, N - 3) });
+    R.rows.slice(0, N).forEach((r, i) => {
+      const wgrid = i < 3 ? wtop : wrest;
+      const tm = tmap.get(r.id) || { name: r.name };
+      wgrid.append(el('div', { class: 'win-card' + (i < 3 ? ' m' + (i + 1) : ' mw') },
+        el('span', { class: 'win-place', text: PLACE[i + 1] }),
+        teamLogo(tm, 'lg'),
+        el('b', { text: r.name }),
+        el('span', { class: 'small muted tnum', text: (tm.no != null ? 'فريق ' + tm.no + ' · ' : '') + fmt(r.score) + ' من 100' })));
+    });
+    page.append(el('div', { id: 'liveWinners', class: 'win-wrap' }, el('h2', { class: 'sec-h', text: 'الفائزون (أعلى ' + N + ' فرق)' }), wtop, N > 3 && R.rows.length > 3 ? wrest : null));
+    const board = el('div', { class: 'board', id: 'board' });
     for (const r of R.rows) {
       const tm = tmap.get(r.id) || { name: r.name };
       const crit = el('div', { class: 'crit-mini' });
       for (const c of e.criteria) crit.append(el('span', {}, c.label + ' ', el('b', { text: fmt(r.per && r.per[c.key], 1) })));
-      board.append(el('div', { class: 'brow' + (r.rank <= 3 ? ' m' + r.rank : ''), 'data-id': r.id },
+      const pos = R.rows.indexOf(r);
+      board.append(el('div', { class: 'brow' + (pos < 3 ? ' m' + (pos + 1) : pos < N ? ' mw' : ''), 'data-id': r.id },
         el('div', { class: 'rank', text: String(r.rank) }),
         el('div', { class: 'bname' }, teamLogo(tm), el('div', { class: 'bn-text' }, el('b', { text: r.name }),
           el('span', { text: (tm.no != null ? 'فريق ' + tm.no + ' · ' : '') + 'جدير بالفوز: ' + r.yes + ' من ' + r.n + ' · ' + r.n + ' ' + (r.n === 1 ? 'تقييم' : 'تقييمات') + (notes[r.id] ? ' · ' + notes[r.id] : '') }))),
@@ -465,7 +520,7 @@
         el('div', { class: 'rank', text: '–' }), el('div', { class: 'bname' }, el('b', { text: r.name }), el('span', { text: 'لم يُقيّم بعد' })),
         el('div', { class: 'bscore' }), el('div', { class: 'bnum', text: '—' })));
     }
-    page.append(el('div', {}, el('h2', { class: 'sec-h', text: 'ترتيب المشاريع' }), board));
+    page.append(el('div', {}, el('h2', { class: 'sec-h', text: 'ترتيب جميع الفرق' }), board));
     page.append(el('p', { class: 'small muted', style: 'margin:0', text: 'الدرجة من 100 = مجموع (متوسط المحكّمين للمعيار ÷ ' + e.scale + ' × وزنه). كسر التعادل: أصوات الجدارة ثم توافق المحكّمين. الأرقام بجانب المعايير متوسطات من ' + e.scale + '.' }));
     const judgesActive = R.judges.filter((j) => j.count > 0).length;
     const normTop = [...R.rows].sort((a, b) => a.z_rank - b.z_rank).slice(0, 3);
@@ -496,41 +551,74 @@
     root.append(page);
     const { event: e, results: R } = viewed();
     if (!e) return page.append(noEvent());
-    const reveal = Number(e.reveal || 0);
+    const N = winnersOf(e);
+    const reveal = Math.min(Number(e.reveal || 0), N);
+    const tmap = teamsById(e);
+    const winnerAt = (p) => {
+      const w = R && R.winners.find((x) => x.place === p);
+      const shown = reveal >= N + 1 - p && w && !w.hidden;
+      return shown ? { w, t: tmap.get(w.id) || { name: w.name } } : null;
+    };
     const stage = el('div', { class: 'stage' });
     stage.append(el('div', { class: 'stage-head' },
       el('span', { class: 'eyebrow', text: [e.city, fmtDate(e.event_date)].filter(Boolean).join(' · ') || 'إعلان النتائج' }),
       el('h1', { text: 'الفائزون في ' + e.name })));
     const pod = el('div', { class: 'podium' });
     for (const p of [1, 2, 3]) {
-      const w = R && R.winners.find((x) => x.place === p);
-      const shown = reveal >= 4 - p && w && !w.hidden;
+      const x = winnerAt(p);
       const who = el('div', { class: 'who' });
-      const wt = shown ? (teamsById(e).get(w.id) || { name: w.name }) : null;
-      if (shown) who.append(teamLogo(wt, 'xl'), el('b', { text: w.name }), el('span', { text: (wt.no != null ? 'فريق ' + wt.no + ' · ' : '') + fmt(w.score) + ' من 100 · جدير بالفوز ' + w.yes + '/' + w.n }));
+      if (x) who.append(teamLogo(x.t, 'xl'), el('b', { text: x.w.name }), el('span', { text: (x.t.no != null ? 'فريق ' + x.t.no + ' · ' : '') + fmt(x.w.score) + ' من 100 · جدير بالفوز ' + x.w.yes + '/' + x.w.n }));
       else who.append(el('span', { class: 'q', text: '؟' }));
-      pod.append(el('div', { class: 'slot ' + (shown ? 'revealed' : 'hidden-slot'), 'data-p': String(p) }, who, el('div', { class: 'plinth', 'aria-label': PLACE[p] }, String(p))));
+      pod.append(el('div', { class: 'slot ' + (x ? 'revealed' : 'hidden-slot'), 'data-p': String(p) }, who, el('div', { class: 'plinth', 'aria-label': PLACE[p] }, String(p))));
     }
-    stage.append(pod, el('p', { class: 'stage-foot', text: reveal >= 3 ? 'مبارك للفائزين، وشكراً لجميع الفرق المشاركة' : 'يُكشف عن الفائزين تباعاً من المركز الثالث إلى الأول' }));
+    stage.append(pod);
+    if (N > 3) {
+      const runners = el('div', { class: 'runners' });
+      for (let p = 4; p <= N; p++) {
+        const x = winnerAt(p);
+        runners.append(el('div', { class: 'runner ' + (x ? 'revealed' : 'hidden-slot') },
+          el('span', { class: 'runner-place tnum', text: String(p) }),
+          x ? teamLogo(x.t) : el('span', { class: 'q', text: '؟' }),
+          el('div', { class: 'runner-text' },
+            el('b', { text: x ? x.w.name : PLACE[p] }),
+            x ? el('span', { class: 'tnum', text: (x.t.no != null ? 'فريق ' + x.t.no + ' · ' : '') + fmt(x.w.score) + ' من 100' }) : null)));
+      }
+      stage.append(runners);
+    }
+    stage.append(el('p', { class: 'stage-foot', text: reveal >= N ? 'مبارك للفائزين، وشكراً لجميع الفرق المشاركة' : 'يُكشف عن الفائزين تباعاً من ' + PLACE[N] + ' إلى المركز الأول' }));
     page.append(stage);
+
+    // After the full reveal: every team ranked under the winners
+    if (reveal >= N && R && Array.isArray(R.rows) && R.rows.length) {
+      const list = el('div', { class: 'board compact' });
+      R.rows.forEach((r, i) => {
+        const tm = tmap.get(r.id) || { name: r.name };
+        list.append(el('div', { class: 'brow' + (i < 3 ? ' m' + (i + 1) : i < N ? ' mw' : '') },
+          el('div', { class: 'rank', text: String(r.rank) }),
+          el('div', { class: 'bname' }, teamLogo(tm), el('div', { class: 'bn-text' }, el('b', { text: r.name }), el('span', { text: tm.no != null ? 'فريق ' + tm.no : '' }))),
+          el('div', { class: 'bscore' }, el('div', { class: 'bar' }, el('i', { style: 'width:' + r.score + '%' }))),
+          el('div', { class: 'bnum', text: fmt(r.score) })));
+      });
+      page.append(el('div', { id: 'allTeams' }, el('h2', { class: 'sec-h', text: 'ترتيب جميع الفرق' }), list));
+    }
 
     if (S.isAdmin && R) {
       const rows = R.rows || [];
       const notes = tieNotes(rows);
-      const fullTie = rows.filter((r) => r.rank <= 3 && (notes[r.id] || '').startsWith('تعادل تام')).map((r) => r.name);
+      const fullTie = rows.slice(0, N).filter((r) => (notes[r.id] || '').startsWith('تعادل تام')).map((r) => r.name);
       const ctl = el('div', { class: 'card', style: 'display:flex;flex-direction:column;gap:12px' });
-      ctl.append(el('div', { class: 'sec-title' }, el('h2', { text: 'التحكم في الإعلان' }), el('span', { class: 'small muted', text: 'يظهر للمنظّمين فقط' })));
+      ctl.append(el('div', { class: 'sec-title' }, el('h2', { text: 'التحكم في الإعلان' }), el('span', { class: 'small muted', text: 'يظهر للمنظّمين فقط · عدد الفائزين ' + N + ' (يُغيَّر من الإدارة)' })));
       if (e.status === 'open') ctl.append(el('div', { class: 'notice warn' }, el('p', { text: 'التقييم ما زال مفتوحاً. يُفضّل إغلاقه من الإدارة قبل الإعلان حتى لا تتغيّر النتائج.' })));
-      if (R.scored_count < 3) ctl.append(el('p', { class: 'muted', style: 'margin:0', text: 'يلزم تقييم ثلاثة مشاريع على الأقل قبل الإعلان.' }));
-      if (fullTie.length) ctl.append(el('div', { class: 'notice warn' }, el('p', { text: 'يوجد تعادل تام ضمن المراكز الثلاثة الأولى: ' + fullTie.join(' و') + '. يُرجى حسمه قبل الإعلان.' })));
-      const nextLabel = ['اكشف المركز الثالث', 'اكشف المركز الثاني', 'اكشف المركز الأول'][reveal];
+      if (R.scored_count < N) ctl.append(el('p', { class: 'muted', style: 'margin:0', text: 'يلزم تقييم ' + N + ' فرق على الأقل قبل الإعلان.' }));
+      if (fullTie.length) ctl.append(el('div', { class: 'notice warn' }, el('p', { text: 'يوجد تعادل تام ضمن الفائزين: ' + fullTie.join(' و') + '. يُرجى حسمه قبل الإعلان.' })));
+      const nextPlace = N - reveal;
       ctl.append(el('div', { class: 'reveal-ctl' },
-        reveal < 3 ? el('button', { class: 'btn primary', type: 'button', id: 'revealNext', disabled: R.scored_count < 3, onclick: () => patchEvent(e.id, { reveal: reveal + 1 }) }, nextLabel) : null,
+        reveal < N ? el('button', { class: 'btn primary', type: 'button', id: 'revealNext', disabled: R.scored_count < N, onclick: () => patchEvent(e.id, { reveal: reveal + 1 }) }, 'اكشف ' + PLACE[nextPlace]) : null,
         reveal > 0 ? el('button', { class: 'btn', type: 'button', onclick: () => patchEvent(e.id, { reveal: 0 }) }, 'إخفاء الفائزين') : null));
-      ctl.append(el('p', { class: 'small muted', style: 'margin:0', text: 'افتح صفحة الفائزين على شاشة القاعة؛ كل كشف هنا يظهر عليها خلال ثوانٍ.' }));
+      ctl.append(el('p', { class: 'small muted', style: 'margin:0', text: 'افتح صفحة الفائزين على شاشة القاعة؛ كل كشف هنا يظهر عليها خلال ثوانٍ. بعد كشف المركز الأول يظهر ترتيب جميع الفرق أسفل الفائزين.' }));
       page.append(ctl);
     }
-    if (S.lastReveal != null && reveal > S.lastReveal && !reduced()) confetti(stage, reveal === 3 ? 260 : 120);
+    if (S.lastReveal != null && reveal > S.lastReveal && !reduced()) confetti(stage, reveal === N ? 260 : 120);
     S.lastReveal = reveal;
   }
   function confetti(host, count) {
@@ -618,7 +706,7 @@
     page.append(form);
   }
   function blankEvent() {
-    return { id: null, name: '', city: '', event_date: new Date().toISOString().slice(0, 10), scale: 5, status: 'draft', live_visible: true, criteria: DEFAULT_CRITERIA.map((c) => ({ ...c })), teams: [], judges: [] };
+    return { id: null, name: '', city: '', event_date: new Date().toISOString().slice(0, 10), scale: 5, status: 'draft', live_visible: true, winners_count: 3, criteria: DEFAULT_CRITERIA.map((c) => ({ ...c })), teams: [], judges: [] };
   }
   function draftFrom(e) {
     const d = JSON.parse(JSON.stringify(e));
@@ -652,6 +740,27 @@
       el('div', { class: 'row' },
         el('button', { class: 'btn', type: 'button', onclick: () => { S.adminDraft = blankEvent(); S.adminDirty = true; render(); } }, '+ هاكاثون جديد'),
         el('button', { class: 'btn ghost', type: 'button', onclick: async () => { await API.signOut(); S.adminDraft = null; S.adminDirty = false; await refreshAuth(); render(); } }, 'خروج'))));
+
+    const reqs = (e && a.requests[e.id]) || [];
+    if (reqs.length) {
+      const tmap = teamsById(e);
+      const list = el('div', { class: 'req-list' });
+      for (const r of reqs) {
+        const tm = tmap.get(r.team_id) || { name: r.team_id };
+        list.append(el('div', { class: 'req-row' },
+          teamLogo(tm),
+          el('div', { class: 'req-text' },
+            el('b', { text: r.judge_name + ' يطلب تعديل تقييم ' + tm.name }),
+            el('span', { class: 'small muted', text: [tm.no != null ? 'فريق ' + tm.no : '', r.request_note ? 'السبب: ' + r.request_note : ''].filter(Boolean).join(' · ') || 'بدون سبب مذكور' })),
+          el('div', { class: 'row', style: 'gap:6px' },
+            el('button', { class: 'btn primary small', type: 'button', onclick: () => resolveEdit(r.id, true) }, 'موافقة'),
+            el('button', { class: 'btn small', type: 'button', onclick: () => resolveEdit(r.id, false) }, 'رفض'))));
+      }
+      page.append(el('div', { class: 'card req-card', id: 'editRequests' },
+        el('div', { class: 'sec-title' }, el('h2', { text: 'طلبات تعديل التقييم (' + reqs.length + ')' }),
+          el('span', { class: 'small muted', text: 'الموافقة تفتح تقييم الفريق لهذا المحكّم مرة واحدة، ويُقفل بعد حفظه' })),
+        list));
+    }
 
     const grid = el('div', { class: 'admin-grid' });
     const left = el('div', { class: 'stack' }), right = el('div', { class: 'stack' });
@@ -834,11 +943,14 @@
     // Status
     const stSel = el('select', { id: 'evStatus' }, ...Object.entries(STATUS).map(([k, v]) => el('option', { value: k, text: v, selected: d.status === k })));
     stSel.addEventListener('change', () => { d.status = stSel.value; mark(); });
+    const wcSel = el('select', { id: 'winnersCount' }, ...[3, 5, 7].map((n) => el('option', { value: String(n), text: 'أعلى ' + n + ' فرق', selected: winnersOf(d) === n })));
+    wcSel.addEventListener('change', () => { d.winners_count = Number(wcSel.value); mark(); });
     const lv = el('input', { type: 'checkbox', id: 'liveVisible' }); lv.checked = d.live_visible !== false;
     lv.addEventListener('change', () => { d.live_visible = lv.checked; mark(); });
     right.append(el('div', { class: 'card', style: 'display:flex;flex-direction:column;gap:12px' },
       el('div', { class: 'sec-title' }, el('h2', { text: 'حالة التقييم والعرض' })),
       el('label', { class: 'f' }, 'حالة التقييم', stSel),
+      el('label', { class: 'f' }, 'عدد الفائزين', wcSel),
       el('label', { class: 'switch' }, lv, 'إظهار الترتيب للجمهور في صفحة النتائج المباشرة')));
 
     // Save bar
@@ -880,13 +992,13 @@
     const btn = $('#saveEvent'); if (btn) btn.disabled = true;
     const row = {
       name: d.name.trim(), city: (d.city || '').trim(), event_date: d.event_date || null, scale: Number(d.scale) || 5,
-      status: d.status, live_visible: d.live_visible !== false,
+      status: d.status, live_visible: d.live_visible !== false, winners_count: winnersOf(d),
       criteria: d.criteria.map((c) => ({ key: c.key, label: c.label.trim(), desc: (c.desc || '').trim(), weight: Number(c.weight) || 0 })),
       teams: d.teams.filter((t) => t.name.trim()).map((t, i) => ({ id: t.id, name: t.name.trim(), number: (t.number === '' || t.number == null) ? i + 1 : Number(t.number), logo: t.logo || null }))
     };
     try {
       let id = d.id;
-      if (id) await API.updateEvent(id, row);
+      if (id) { const cur = S.admin.events.find((x) => x.id === id); await API.updateEvent(id, cur && Number(cur.reveal) > row.winners_count ? { ...row, reveal: row.winners_count } : row); }
       else { const created = await API.createEvent(row); id = created.id; }
       const judges = d.judges.filter((j) => j.name.trim()).map((j, i) => ({ id: j.id, name: j.name.trim(), position: i }));
       const removed = (d.removedJudges || []).concat(d.judges.filter((j) => j.id && !j.name.trim()).map((j) => j.id));
@@ -897,6 +1009,13 @@
       toast(d.id ? 'حُفظت التعديلات' : 'أُنشئ الهاكاثون');
       render();
     } catch (err) { console.warn(err); toast('تعذّر الحفظ: ' + errCode(err)); if (btn) btn.disabled = false; }
+  }
+  async function resolveEdit(scoreId, approve) {
+    try {
+      await API.resolveEdit(scoreId, approve);
+      toast(approve ? 'تمت الموافقة؛ يستطيع المحكّم التعديل الآن' : 'رُفض الطلب');
+      await loadAdmin(false); render();
+    } catch (err) { toast('تعذّر التحديث: ' + errCode(err)); }
   }
   async function patchEvent(id, patch) {
     try { await API.updateEvent(id, patch); await loadAdmin(false); await loadPublic(); render(); }
