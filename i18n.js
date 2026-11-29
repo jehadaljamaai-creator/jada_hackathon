@@ -418,9 +418,8 @@
 };
   const T = (s) => (lang === 'en' && Object.prototype.hasOwnProperty.call(EN, s)) ? EN[s] : s;
   const html = document.documentElement;
-  html.lang = lang; html.dir = lang === 'en' ? 'ltr' : 'rtl';
   function applyStatic() {
-    document.title = T('منصة تحكيم جادة ثون');
+    html.lang = lang; html.dir = lang === 'en' ? 'ltr' : 'rtl';
     const md = document.querySelector('meta[name="description"]'); if (md) md.content = T(md.getAttribute('data-ar') || md.content);
     document.querySelectorAll('[data-t]').forEach((n) => { if (!n.dataset.ar) n.dataset.ar = n.textContent; n.textContent = T(n.dataset.ar); });
     document.querySelectorAll('[data-t-label]').forEach((n) => { n.setAttribute('aria-label', T(n.dataset.tLabel)); });
@@ -429,11 +428,18 @@
       b.textContent = lang === 'en' ? 'العربية' : 'English';
       b.lang = lang === 'en' ? 'ar' : 'en';
       b.setAttribute('aria-label', lang === 'en' ? 'التبديل إلى العربية' : 'Switch to English');
-      b.onclick = () => {
-        try { localStorage.setItem('jada_lang', lang === 'en' ? 'ar' : 'en'); } catch {}
-        const u = new URL(location.href); u.searchParams.delete('lang'); location.replace(u.toString());
-      };
+      b.onclick = () => setLang(lang === 'en' ? 'ar' : 'en');
     }
   }
-  window.JADA_I18N = { lang, T, applyStatic, isEn: lang === 'en', locale: lang === 'en' ? 'en-GB' : 'ar-u-ca-gregory-nu-latn' };
+  // Switch in place: no reload, nothing typed or scored on the page is lost.
+  function setLang(next) {
+    if (next !== 'en' && next !== 'ar') return;
+    lang = next;
+    try { localStorage.setItem('jada_lang', lang); } catch {}
+    try { const u = new URL(location.href); if (u.searchParams.has('lang')) { u.searchParams.delete('lang'); history.replaceState(history.state, '', u.toString()); } } catch {}
+    applyStatic();
+    window.dispatchEvent(new Event('jada:lang'));
+  }
+  applyStatic();
+  window.JADA_I18N = { T, applyStatic, setLang, lang: () => lang, locale: () => (lang === 'en' ? 'en-GB' : 'ar-u-ca-gregory-nu-latn') };
 })();

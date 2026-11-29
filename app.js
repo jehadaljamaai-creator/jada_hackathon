@@ -1,23 +1,26 @@
 (() => {
   'use strict';
   const API = window.JADA_API || { configured: false };
-  const I18N = window.JADA_I18N || { T: (x) => x, isEn: false, locale: 'ar-u-ca-gregory-nu-latn', applyStatic() {} };
-  const T = I18N.T, EN = I18N.isEn;
+  const I18N = window.JADA_I18N || { T: (x) => x, lang: () => 'ar', locale: () => 'ar-u-ca-gregory-nu-latn', applyStatic() {} };
+  const T = I18N.T;
+  const isEN = () => I18N.lang() === 'en';
 
-  const DEFAULT_CRITERIA = [
+  // Built on demand so new hackathons get the criteria in the language in use at that moment.
+  const DEFAULT_CRITERIA = () => [
     { key: 'innovation', label: T('الابتكار'), desc: T('مستوى الإبداع والابتكار في الحل المقترح، ويشمل التفكير الإبداعي وتقديم حلول غير تقليدية للتحديات المطروحة.'), weight: 20 },
     { key: 'impact', label: T('التأثير'), desc: T('الأثر المتوقع للحل على المجتمع أو السوق أو الفئة المستهدفة.'), weight: 20 },
     { key: 'execution', label: T('التنفيذ والتقنية'), desc: T('جودة تنفيذ الحل تقنياً ومدى قابلية تطبيقه في الواقع.'), weight: 20 },
     { key: 'market', label: T('ملاءمة السوق'), desc: T('مدى توافق الحل مع احتياجات السوق والفئة المستهدفة.'), weight: 20 },
     { key: 'presentation', label: T('العرض التقديمي'), desc: T('وضوح عرض الفكرة أمام لجنة التحكيم وقوة الإقناع.'), weight: 20 }
   ];
-  const STATUS = { draft: T('مسودة'), open: T('التقييم مفتوح'), closed: T('التقييم مغلق') };
+  const STATUS_AR = { draft: 'مسودة', open: 'التقييم مفتوح', closed: 'التقييم مغلق' };
+  const STATUS = new Proxy(STATUS_AR, { get: (o, k) => (typeof k === 'string' && k in o ? T(o[k]) : o[k]) });
   const ORD = ['', 'الأول', 'الثاني', 'الثالث', 'الرابع', 'الخامس', 'السادس', 'السابع'];
   const ORD_EN = ['', '1st', '2nd', '3rd', '4th', '5th', '6th', '7th'];
-  const PLACE = EN ? ORD_EN.map((o) => (o ? o + ' place' : '')) : ORD.map((o) => (o ? 'المركز ' + o : ''));
+  const PLACE = new Proxy([], { get: (o, k) => { const i = Number(k); if (!Number.isInteger(i) || i < 1 || i > 7) return ''; return isEN() ? ORD_EN[i] + ' place' : 'المركز ' + ORD[i]; } });
   const winnersOf = (e) => ([3, 5, 7].includes(Number(e && e.winners_count)) ? Number(e.winners_count) : 3);
-  const LEVELS5 = [T('ضعيف'), T('مقبول'), T('جيد'), T('جيد جداً'), T('ممتاز')];
-  const levelOf = (v, scale) => v == null ? T('لم يُحدَّد بعد') : LEVELS5[Math.min(4, Math.max(0, Math.ceil(v / scale * 5) - 1))];
+  const LEVELS5 = ['ضعيف', 'مقبول', 'جيد', 'جيد جداً', 'ممتاز'];
+  const levelOf = (v, scale) => v == null ? T('لم يُحدَّد بعد') : T(LEVELS5[Math.min(4, Math.max(0, Math.ceil(v / scale * 5) - 1))]);
 
   const INITIAL_HASH = location.hash || '';
   const S = {
@@ -47,7 +50,7 @@
   const fmt = (n, d = 1) => (n == null || isNaN(n)) ? '—' : (Math.round(Number(n) * 10 ** d) / 10 ** d).toLocaleString('en-US', { maximumFractionDigits: d });
   const fmtDate = (iso) => {
     if (!iso) return '';
-    try { return new Intl.DateTimeFormat(I18N.locale, { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(iso + 'T00:00:00Z')); }
+    try { return new Intl.DateTimeFormat(I18N.locale(), { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(iso + 'T00:00:00Z')); }
     catch { return iso; }
   };
   // Team identity: number + logo (falls back to the number on a tinted tile)
@@ -332,8 +335,8 @@
     box.append(el('div', { class: 'sf-head' },
       el('div', { class: 'sf-team' }, teamLogo(team, 'lg'), el('div', { style: 'min-width:0' }, el('span', { class: 'muted small tnum', text: T('فريق ') + teamNo(team, idx) + T(' · المشروع ') + (idx + 1) + T(' من ') + e.teams.length }), el('h2', { text: team.name }))),
       el('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' },
-        el('button', { class: 'btn ghost', type: 'button', 'aria-label': T('المشروع السابق'), onclick: () => { S.selTeam = prevT.id; render(); } }, EN ? '←' : '→'),
-        el('button', { class: 'btn ghost', type: 'button', 'aria-label': T('المشروع التالي'), onclick: () => { S.selTeam = nextT.id; render(); } }, EN ? '→' : '←'))));
+        el('button', { class: 'btn ghost', type: 'button', 'aria-label': T('المشروع السابق'), onclick: () => { S.selTeam = prevT.id; render(); } }, isEN() ? '←' : '→'),
+        el('button', { class: 'btn ghost', type: 'button', 'aria-label': T('المشروع التالي'), onclick: () => { S.selTeam = nextT.id; render(); } }, isEN() ? '→' : '←'))));
 
     if (saved && open) {
       if (locked && !saved.requested) {
@@ -398,7 +401,7 @@
       // Touch & mouse: tap anywhere on the track to jump, or slide horizontally (works the same on iPhone, Android and desktop; RTL: 1 on the right).
       const fromX = (x) => {
         const b = range.getBoundingClientRect(), pad = 15, span = Math.max(1, b.width - pad * 2);
-        const f = Math.min(1, Math.max(0, (EN ? x - b.left - pad : b.right - pad - x) / span));
+        const f = Math.min(1, Math.max(0, (isEN() ? x - b.left - pad : b.right - pad - x) / span));
         return Math.round(f * (scale - 1)) + 1;
       };
       let ptr = null;
@@ -756,7 +759,7 @@
     page.append(form);
   }
   function blankEvent() {
-    return { id: null, name: '', city: '', event_date: new Date().toISOString().slice(0, 10), scale: 5, status: 'draft', live_visible: true, winners_count: 3, criteria: DEFAULT_CRITERIA.map((c) => ({ ...c })), teams: [], judges: [], branding: {}, program: '', active: true };
+    return { id: null, name: '', city: '', event_date: new Date().toISOString().slice(0, 10), scale: 5, status: 'draft', live_visible: true, winners_count: 3, criteria: DEFAULT_CRITERIA(), teams: [], judges: [], branding: {}, program: '', active: true };
   }
   function brandCard(d, mark) {
     const b = d.branding;
@@ -1408,6 +1411,7 @@
     if (S.adminDirty || (S.js && S.js.event && S.js.event.status === 'open' && Object.values(S.drafts).some((x) => x.dirty))) { ev.preventDefault(); ev.returnValue = ''; }
   });
 
+  window.addEventListener('jada:lang', () => { lastPositions = new Map(); render(); });
   async function boot() {
     I18N.applyStatic();
     await route();
