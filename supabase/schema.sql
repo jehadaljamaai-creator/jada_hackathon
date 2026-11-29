@@ -23,6 +23,7 @@ create table if not exists public.events (
 
 -- عدد الفائزين (3 أو 5 أو 7) والكشف التدريجي حتى 7 مراكز
 alter table public.events add column if not exists winners_count int not null default 3;
+alter table public.events add column if not exists branding jsonb not null default '{}'::jsonb;  -- {title, logo, partners[], guide, guide_name, primary, secondary, palette[]}
 alter table public.events drop constraint if exists events_winners_count_check;
 alter table public.events add constraint events_winners_count_check check (winners_count in (3, 5, 7));
 alter table public.events drop constraint if exists events_reveal_check;
@@ -223,7 +224,7 @@ begin
   return jsonb_build_object(
     'event', jsonb_build_object(
       'id', e.id, 'name', e.name, 'city', e.city, 'event_date', e.event_date, 'scale', e.scale,
-      'status', e.status, 'live_visible', e.live_visible, 'reveal', e.reveal, 'winners_count', e.winners_count,
+      'status', e.status, 'live_visible', e.live_visible, 'reveal', e.reveal, 'winners_count', e.winners_count, 'branding', e.branding,
       'criteria', e.criteria, 'teams', e.teams,
       'judges', coalesce((select jsonb_agg(name order by position, name) from judges where event_id = e.id), '[]'::jsonb)
     ),
@@ -247,7 +248,7 @@ begin
     'judge', jsonb_build_object('id', j.id, 'name', j.name, 'photo', j.photo),
     'event', jsonb_build_object(
       'id', e.id, 'name', e.name, 'city', e.city, 'event_date', e.event_date, 'scale', e.scale,
-      'status', e.status, 'criteria', e.criteria, 'teams', e.teams),
+      'status', e.status, 'criteria', e.criteria, 'teams', e.teams, 'branding', e.branding),
     'scores', coalesce((
       select jsonb_object_agg(team_id, jsonb_build_object('v', vals, 'worthy', worthy, 'note', note, 'at', updated_at,
                'unlocked', unlocked, 'requested', edit_requested))
@@ -330,7 +331,7 @@ grant execute on function public.request_edit(text, text, text) to anon, authent
 -- مجلد عام للقراءة؛ الرفع والتعديل والحذف للمنظّمين فقط.
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
-values ('logos', 'logos', true, 1048576, array['image/png', 'image/jpeg', 'image/webp'])
+values ('logos', 'logos', true, 10485760, array['image/png', 'image/jpeg', 'image/webp', 'application/pdf'])
 on conflict (id) do update set public = true, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
 
 drop policy if exists logos_admin_select on storage.objects;

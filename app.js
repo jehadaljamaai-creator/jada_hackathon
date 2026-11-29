@@ -62,14 +62,26 @@
     return box;
   }
   const judgeAvatar = (j, cls) => { const b = teamLogo({ logo: j && j.photo, name: j && j.name }, 'avatar ' + (cls || '')); return b; };
+  const BR = window.JADA_BRAND || { apply() {}, remember() {}, isHex: () => false, adjusted: () => false };
+  const safeUrl = (u) => (typeof u === 'string' && /^https:\/\//.test(u) ? u : null);
+  function currentBrand() {
+    if (S.route === 'admin' && S.isAdmin && S.adminDraft) return S.adminDraft.branding || {};
+    const { event: e } = viewed();
+    return (e && e.branding) || {};
+  }
+  function logoStrip(b, cls) {
+    const ls = ((b && b.partners) || []).map(safeUrl).filter(Boolean);
+    if (!ls.length) return null;
+    return el('div', { class: 'partner-strip ' + (cls || '') }, ls.map((u) => el('span', { class: 'partner' }, el('img', { src: u, alt: '', loading: 'lazy', decoding: 'async' }))));
+  }
   const teamsById = (e) => new Map((e && e.teams ? e.teams : []).map((t, i) => [t.id, { ...t, no: teamNo(t, i) }]));
-  async function shrinkImage(file) {
+  async function shrinkImage(file, maxSide) {
     if (!/^image\/(png|jpe?g|webp|gif|svg\+xml)$/i.test(file.type)) throw new Error('type');
     if (file.size > 8 * 1024 * 1024) throw new Error('size');
     const url = URL.createObjectURL(file);
     try {
       const img = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = url; });
-      const max = 320, w0 = img.naturalWidth || max, h0 = img.naturalHeight || max;
+      const max = maxSide || 320, w0 = img.naturalWidth || max, h0 = img.naturalHeight || max;
       const k = Math.min(1, max / Math.max(w0, h0));
       const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w0 * k)); c.height = Math.max(1, Math.round(h0 * k));
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
@@ -121,11 +133,11 @@
 
   // ---------- loading ----------
   async function loadPublic() {
-    try { S.pub = await API.publicState(); S.pubErr = false; } catch { S.pubErr = true; }
+    try { S.pub = await API.publicState(); S.pubErr = false; if (!S.code) BR.remember(S.pub && S.pub.event && S.pub.event.branding); } catch { S.pubErr = true; }
   }
   async function loadJudge() {
     if (!S.code) { S.js = null; return; }
-    try { S.js = await API.judgeSession(S.code); S.jsErr = S.js ? null : 'invalid'; }
+    try { S.js = await API.judgeSession(S.code); S.jsErr = S.js ? null : 'invalid'; if (S.js) BR.remember(S.js.event && S.js.event.branding); }
     catch { S.jsErr = 'network'; }
   }
   async function loadAdmin(full) {
@@ -190,6 +202,18 @@
     // Judges (and anyone on the judge pages) see no navigation to results; organizers keep the tabs.
     const tabs = document.querySelector('.tabs'); if (tabs) tabs.hidden = S.route === 'judge' && !S.isAdmin;
     const brand = document.querySelector('.brand'); if (brand) brand.setAttribute('href', S.code ? '#j-' + S.code : '#judge');
+    const b = currentBrand();
+    BR.apply(b);
+    const mk = document.querySelector('.mark'), bn = document.querySelector('.brand-name');
+    const logo = safeUrl(b.logo);
+    if (mk) {
+      const curSrc = mk.querySelector('img') && mk.querySelector('img').getAttribute('src');
+      if (logo && curSrc !== logo) { mk.replaceChildren(el('img', { src: logo, alt: '' })); mk.classList.add('has-logo'); }
+      else if (!logo && curSrc) { mk.replaceChildren(T('ج')); mk.classList.remove('has-logo'); }
+    }
+    const title = (b.title || '').trim();
+    if (bn) bn.textContent = title || T('منصة تحكيم جادة ثون');
+    document.title = title ? title + ' · ' + T('منصة التحكيم') : T('منصة تحكيم جادة ثون');
     const nReq = S.isAdmin ? ((S.admin.requests[S.admin.viewId] || []).length) : 0;
     $('#adminTab').textContent = nReq ? T('الإدارة (') + nReq + ')' : T('الإدارة');
     document.querySelectorAll('.tab').forEach((t) => {
@@ -235,7 +259,8 @@
         el('span', { class: 'muted small', text: T('صفحة المحكّم · ') + e.name }),
         el('h1', { text: T('أهلاً ') + me.name }),
         el('p', { class: 'lead', text: total && done === total ? T('أكملت تقييم جميع المشاريع، شكراً لك. تقييماتك معتمدة؛ لتعديل أي منها أرسل طلباً للمنظّم.') : T('حرّك الشريط أو اضغط على الرقم لكل معيار، ثم اعتمد التقييم. بعد الاعتماد لا يُعدَّل التقييم إلا بموافقة المنظّم.') }))),
-      progressRing(done, total)));
+      progressRing(done, total),
+      logoStrip(e.branding, 'in-hero')));
 
     if (!open) page.append(el('div', { class: 'notice' }, el('p', { text: e.status === 'closed' ? T('أُغلق باب التقييم. يمكنك مراجعة تقييماتك فقط.') : T('لم يُفتح باب التقييم بعد. ستتمكن من التقييم فور فتحه، والصفحة تتحدّث تلقائياً.') })));
     if (!total) { page.append(el('div', { class: 'card empty' }, el('h2', { text: T('لم تُضف المشاريع بعد') }))); return; }
@@ -565,6 +590,7 @@
     };
     const stage = el('div', { class: 'stage' });
     stage.append(el('div', { class: 'stage-head' },
+      safeUrl((e.branding || {}).logo) ? el('img', { class: 'stage-logo', src: e.branding.logo, alt: '' }) : null,
       el('span', { class: 'eyebrow', text: [e.city, fmtDate(e.event_date)].filter(Boolean).join(' · ') || T('إعلان النتائج') }),
       el('h1', { text: T('الفائزون في ') + e.name })));
     const pod = el('div', { class: 'podium' });
@@ -589,6 +615,7 @@
       }
       stage.append(runners);
     }
+    const ps = logoStrip(e.branding, 'on-stage'); if (ps) stage.append(ps);
     stage.append(el('p', { class: 'stage-foot', text: reveal >= N ? T('مبارك للفائزين، وشكراً لجميع الفرق المشاركة') : T('يُكشف عن الفائزين تباعاً من ') + PLACE[N] + T(' إلى المركز الأول') }));
     page.append(stage);
 
@@ -710,7 +737,100 @@
     page.append(form);
   }
   function blankEvent() {
-    return { id: null, name: '', city: '', event_date: new Date().toISOString().slice(0, 10), scale: 5, status: 'draft', live_visible: true, winners_count: 3, criteria: DEFAULT_CRITERIA.map((c) => ({ ...c })), teams: [], judges: [] };
+    return { id: null, name: '', city: '', event_date: new Date().toISOString().slice(0, 10), scale: 5, status: 'draft', live_visible: true, winners_count: 3, criteria: DEFAULT_CRITERIA.map((c) => ({ ...c })), teams: [], judges: [], branding: {} };
+  }
+  function brandCard(d, mark) {
+    const b = d.branding;
+    const upKey = (d.id || 'new');
+    const fail = (err) => {
+      const m = errCode(err);
+      toast(m === 'type' ? T('نوع الملف غير مدعوم') : m === 'size' ? T('الملف كبير جداً') : /bucket|not found/i.test(m) ? T('مجلد الشعارات غير مُعدّ في قاعدة البيانات بعد') : /mime|type/i.test(m) ? T('نوع الملف غير مسموح في التخزين بعد؛ حدّث قاعدة البيانات') : T('تعذّر رفع الملف: ') + m);
+    };
+    const usePalette = (pal, auto) => {
+      if (!pal || !pal.length) { toast(T('لم أجد ألواناً واضحة في الملف؛ اختر الألوان يدوياً')); return; }
+      b.palette = pal;
+      if (auto || !BR.isHex(b.primary)) { b.primary = pal[0]; b.secondary = pal[1] || pal[0]; }
+      mark(); render(); toast(T('استُخرجت ألوان الهوية؛ يمكنك تغييرها من الخانات'));
+    };
+    const picker = (accept, onFile) => { const f = el('input', { type: 'file', accept, hidden: true }); f.addEventListener('change', () => { const x = f.files && f.files[0]; f.value = ''; if (x) onFile(x); }); return f; };
+
+    // Main logo
+    const logoFile = picker('image/png,image/jpeg,image/webp,image/svg+xml', async (f) => {
+      S.brandBusy = 'logo'; render();
+      try {
+        let pal = []; try { pal = await BR.paletteFromFile(f); } catch {}
+        const blob = await shrinkImage(f, 600);
+        b.logo = await API.uploadLogo('brand/' + upKey + '/logo-' + Date.now() + '.' + (blob.type === 'image/webp' ? 'webp' : 'png'), blob);
+        S.brandBusy = null; mark();
+        if (pal.length && !BR.isHex(b.primary)) usePalette(pal, true); else { if (pal.length) b.palette = [...new Set([...(b.palette || []), ...pal])].slice(0, 8); render(); toast(T('أُضيف الشعار، اضغط حفظ لاعتماده')); }
+      } catch (err) { S.brandBusy = null; render(); fail(err); }
+    });
+    const logoBox = el('div', { class: 'brand-logo' + (b.logo ? '' : ' empty') }, safeUrl(b.logo) ? el('img', { src: b.logo, alt: T('الشعار الرئيسي') }) : el('span', { text: T('لا يوجد شعار') }));
+    const logoRow = el('div', { class: 'brand-row' }, logoBox, el('div', { class: 'row', style: 'gap:6px' },
+      el('button', { class: 'btn small' + (S.brandBusy === 'logo' ? ' busy' : ''), type: 'button', id: 'brandLogoBtn', disabled: !!S.brandBusy, onclick: () => logoFile.click() }, S.brandBusy === 'logo' ? T('جارٍ الرفع…') : b.logo ? T('تغيير الشعار') : T('رفع الشعار الرئيسي')),
+      b.logo ? el('button', { class: 'btn ghost small', type: 'button', onclick: () => { b.logo = null; mark(); render(); } }, T('إزالة')) : null), logoFile);
+
+    // Partner logos
+    const partners = b.partners || (b.partners = []);
+    const pFile = picker('image/png,image/jpeg,image/webp,image/svg+xml', async (f) => {
+      S.brandBusy = 'partner'; render();
+      try { const blob = await shrinkImage(f, 400); partners.push(await API.uploadLogo('brand/' + upKey + '/partner-' + Date.now() + '.' + (blob.type === 'image/webp' ? 'webp' : 'png'), blob)); S.brandBusy = null; mark(); render(); }
+      catch (err) { S.brandBusy = null; render(); fail(err); }
+    });
+    const pList = el('div', { class: 'partner-edit' }, partners.map((u, i) => el('span', { class: 'partner' }, el('img', { src: u, alt: '' }),
+      el('button', { class: 'icon-btn', type: 'button', 'aria-label': T('حذف الشعار'), onclick: () => { partners.splice(i, 1); mark(); render(); } }, '✕'))),
+      partners.length < 8 ? el('button', { class: 'btn ghost small', type: 'button', id: 'partnerBtn', disabled: !!S.brandBusy, onclick: () => pFile.click() }, S.brandBusy === 'partner' ? T('جارٍ الرفع…') : T('+ شعار جهة')) : null, pFile);
+
+    // Brand guide file
+    const gFile = picker('application/pdf,image/png,image/jpeg,image/webp', async (f) => {
+      if (f.size > 10 * 1024 * 1024) { toast(T('الملف كبير جداً (الحد 10 ميجابايت)')); return; }
+      S.brandBusy = 'guide'; render();
+      try {
+        let pal = []; try { pal = await BR.paletteFromFile(f); } catch (e2) { console.warn(e2); }
+        let blob = f, ext = 'pdf';
+        if (f.type !== 'application/pdf') { blob = await shrinkImage(f, 1800); ext = blob.type === 'image/webp' ? 'webp' : 'png'; }
+        b.guide = await API.uploadLogo('brand/' + upKey + '/guide-' + Date.now() + '.' + ext, blob);
+        b.guide_name = f.name;
+        S.brandBusy = null; mark();
+        usePalette(pal, true);
+      } catch (err) { S.brandBusy = null; render(); fail(err); }
+    });
+    const guideRow = el('div', { class: 'brand-row' },
+      el('div', { class: 'guide-file' }, el('span', { class: 'gf-ico', 'aria-hidden': 'true', text: '📄' }),
+        safeUrl(b.guide) ? el('a', { href: b.guide, target: '_blank', rel: 'noopener', text: b.guide_name || T('ملف الهوية') }) : el('span', { class: 'muted', text: T('لم يُرفع ملف الهوية') })),
+      el('div', { class: 'row', style: 'gap:6px' },
+        el('button', { class: 'btn small' + (S.brandBusy === 'guide' ? ' busy' : ''), type: 'button', id: 'guideBtn', disabled: !!S.brandBusy, onclick: () => gFile.click() }, S.brandBusy === 'guide' ? T('جارٍ القراءة والرفع…') : b.guide ? T('استبدال الملف') : T('رفع ملف الهوية (PDF أو صورة)')),
+        b.guide ? el('button', { class: 'btn ghost small', type: 'button', onclick: () => { b.guide = null; b.guide_name = ''; mark(); render(); } }, T('إزالة')) : null), gFile);
+
+    // Colours
+    const colorField = (key, label) => {
+      const val = BR.isHex(b[key]) ? b[key] : '';
+      const sw = el('input', { type: 'color', id: 'brand-' + key, value: val || '#0E6A53', 'aria-label': label });
+      const tx = el('input', { type: 'text', id: 'brand-' + key + '-hex', value: val, placeholder: '#0E6A53', dir: 'ltr', maxlength: '7', class: 'hex', 'aria-label': label + ' (HEX)' });
+      const set = (v) => { b[key] = v; mark(); BR.apply(b); warn.hidden = !BR.adjusted(b); };
+      sw.addEventListener('input', () => { tx.value = sw.value.toUpperCase(); set(sw.value.toUpperCase()); });
+      tx.addEventListener('input', () => { let v = tx.value.trim(); if (v && v[0] !== '#') v = '#' + v; if (BR.isHex(v)) { sw.value = v; set(v.toUpperCase()); } else if (!v) set(''); });
+      return el('label', { class: 'f' }, label, el('div', { class: 'color-field' }, sw, tx));
+    };
+    const warn = el('p', { class: 'small muted', style: 'margin:0', hidden: !BR.adjusted(b), text: T('اللون الرئيسي فاتح، لذلك تستخدم المنصة درجة أغمق منه للنصوص والأزرار حتى تبقى مقروءة.') });
+    const pal = (b.palette || []).filter((c) => BR.isHex(c));
+    const palRow = pal.length ? el('div', { class: 'palette' }, el('span', { class: 'small muted', text: T('ألوان مستخرجة — اضغط لاختيار الرئيسي، وShift لاختيار الثانوي:') }),
+      pal.map((c) => el('button', { type: 'button', class: 'swatch', style: 'background:' + c, title: c, 'aria-label': c, onclick: (ev) => { b[ev.shiftKey ? 'secondary' : 'primary'] = c; mark(); render(); } }))) : null;
+
+    const title = el('input', { type: 'text', id: 'brandTitle', placeholder: T('مثال: جادة ثون'), maxlength: '80' }); title.value = b.title || '';
+    title.addEventListener('input', () => { b.title = title.value; mark(); const bn = document.querySelector('.brand-name'); if (bn) bn.textContent = title.value.trim() || T('منصة تحكيم جادة ثون'); });
+
+    return el('div', { class: 'card brand-card', id: 'brandCard' },
+      el('div', { class: 'sec-title' }, el('h2', { text: T('هوية البرنامج') }), el('span', { class: 'small muted', text: T('تنعكس على شاشات المحكّمين والإدارة والنتائج') })),
+      el('div', { class: 'brand-sec' }, el('label', { class: 'f' }, T('اسم البرنامج في أعلى الشاشات (اختياري)'), title)),
+      el('div', { class: 'brand-sec' }, el('b', { class: 'bs-h', text: T('الشعار الرئيسي') }), logoRow),
+      el('div', { class: 'brand-sec' }, el('b', { class: 'bs-h', text: T('شعارات الجهات والشركاء') }), pList),
+      el('div', { class: 'brand-sec' }, el('b', { class: 'bs-h', text: T('ملف الهوية') }), guideRow,
+        el('p', { class: 'small muted', style: 'margin:0', text: T('عند رفع ملف الهوية أو الشعار تُستخرج ألوانه تلقائياً وتُطبَّق على المنصة.') })),
+      el('div', { class: 'brand-sec' }, el('b', { class: 'bs-h', text: T('ألوان الهوية') }),
+        el('div', { class: 'fields' }, colorField('primary', T('اللون الرئيسي')), colorField('secondary', T('اللون الثانوي'))),
+        palRow, warn,
+        el('div', { class: 'row' }, BR.isHex(b.primary) ? el('button', { class: 'btn ghost small', type: 'button', onclick: () => { b.primary = ''; b.secondary = ''; mark(); render(); } }, T('العودة للألوان الافتراضية')) : null)));
   }
   function draftFrom(e) {
     const d = JSON.parse(JSON.stringify(e));
@@ -737,6 +857,7 @@
     const e = a.events.find((x) => x.id === a.viewId) || null;
     if (!S.adminDraft) S.adminDraft = e ? draftFrom(e) : blankEvent();
     const d = S.adminDraft;
+    if (!d.branding || typeof d.branding !== 'object') d.branding = {};
     const mark = () => { S.adminDirty = true; updateSaveBar(); };
 
     page.append(el('div', { class: 'page-head' },
@@ -786,6 +907,9 @@
         el('label', { class: 'f' }, T('المدينة'), fCity),
         el('label', { class: 'f' }, T('التاريخ'), fDate),
         el('label', { class: 'f' }, T('مقياس التقييم'), fScale))));
+
+    // Program identity: logos, guide file and colours (applied to every screen of this hackathon)
+    left.append(brandCard(d, mark));
 
     // Criteria
     const sumEl = el('span', { class: 'weight-sum' });
@@ -1004,6 +1128,18 @@
     page.append(el('div', { class: 'admin-grid' }, el('div', { class: 'card' }, el('div', { class: 'sec-title' }, el('h2', { text: T('كل الهاكاثونات') })), evl), ex));
   }
 
+  function cleanBrand(b) {
+    b = b || {};
+    const o = {};
+    if ((b.title || '').trim()) o.title = b.title.trim().slice(0, 80);
+    if (safeUrl(b.logo)) o.logo = b.logo;
+    const ps = (b.partners || []).map(safeUrl).filter(Boolean).slice(0, 8); if (ps.length) o.partners = ps;
+    if (safeUrl(b.guide)) { o.guide = b.guide; o.guide_name = String(b.guide_name || '').slice(0, 120); }
+    if (BR.isHex(b.primary)) o.primary = b.primary.toUpperCase();
+    if (BR.isHex(b.secondary)) o.secondary = b.secondary.toUpperCase();
+    const pal = (b.palette || []).filter((c) => BR.isHex(c)).slice(0, 8); if (pal.length) o.palette = pal;
+    return o;
+  }
   async function saveEvent(d) {
     if (!d.name.trim()) { toast(T('اكتب اسم الهاكاثون أولاً')); return; }
     if (d.criteria.some((c) => !c.label.trim())) { toast(T('اكتب اسم كل معيار')); return; }
@@ -1012,6 +1148,7 @@
     const row = {
       name: d.name.trim(), city: (d.city || '').trim(), event_date: d.event_date || null, scale: Number(d.scale) || 5,
       status: d.status, live_visible: d.live_visible !== false, winners_count: winnersOf(d),
+      branding: cleanBrand(d.branding),
       criteria: d.criteria.map((c) => ({ key: c.key, label: c.label.trim(), desc: (c.desc || '').trim(), weight: Number(c.weight) || 0 })),
       teams: d.teams.filter((t) => t.name.trim()).map((t, i) => ({ id: t.id, name: t.name.trim(), number: (t.number === '' || t.number == null) ? i + 1 : Number(t.number), logo: t.logo || null }))
     };
