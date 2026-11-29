@@ -32,14 +32,14 @@
     listEvents: async () => ok(await sb.from('events').select('*').order('created_at', { ascending: false })),
     getCurrent: async () => { const d = ok(await sb.from('settings').select('current_event').eq('id', 1).maybeSingle()); return d ? d.current_event : null; },
     setCurrent: async (id) => ok(await sb.from('settings').update({ current_event: id }).eq('id', 1)),
-    listJudges: async (eventId) => ok(await sb.from('judges').select('id,name,code,position').eq('event_id', eventId).order('position')),
+    listJudges: async (eventId) => ok(await sb.from('judges').select('id,name,code,position,photo').eq('event_id', eventId).order('position')),
     createEvent: async (row) => ok(await sb.from('events').insert(row).select().single()),
     updateEvent: async (id, row) => ok(await sb.from('events').update({ ...row, updated_at: new Date().toISOString() }).eq('id', id)),
     syncJudges: async (eventId, judges, removedIds) => {
       if (removedIds.length) ok(await sb.from('judges').delete().in('id', removedIds));
       const existing = judges.filter((j) => j.id);
-      for (const j of existing) ok(await sb.from('judges').update({ name: j.name, position: j.position }).eq('id', j.id));
-      const fresh = judges.filter((j) => !j.id).map((j) => ({ event_id: eventId, name: j.name, position: j.position }));
+      for (const j of existing) ok(await sb.from('judges').update({ name: j.name, position: j.position, photo: j.photo || null }).eq('id', j.id));
+      const fresh = judges.filter((j) => !j.id).map((j) => ({ event_id: eventId, name: j.name, position: j.position, photo: j.photo || null }));
       if (fresh.length) ok(await sb.from('judges').insert(fresh));
     },
     uploadLogo: async (path, blob) => {

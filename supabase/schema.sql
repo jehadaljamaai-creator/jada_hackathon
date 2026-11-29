@@ -37,6 +37,7 @@ create table if not exists public.judges (
   created_at timestamptz not null default now()
 );
 create index if not exists judges_event_idx on public.judges(event_id);
+alter table public.judges add column if not exists photo text;
 
 create table if not exists public.scores (
   id          uuid primary key default gen_random_uuid(),
@@ -171,11 +172,11 @@ begin
       select r.*, row_number() over (order by rk, ord) as place from ranked r
     ),
     jprog as (
-      select x.name, x.cnt, x.ord from (
-        select jd.name, (select count(*) from complete c where c.judge_id = jd.id) as cnt, jd.position as ord
+      select x.name, x.cnt, x.ord, x.photo from (
+        select jd.name, (select count(*) from complete c where c.judge_id = jd.id) as cnt, jd.position as ord, jd.photo
         from judges jd where jd.event_id = e.id
         union all
-        select c.judge_name, count(*), 100000
+        select c.judge_name, count(*), 100000, null::text
         from complete c
         where c.judge_id is null or c.judge_id not in (select id from judges where event_id = e.id)
         group by c.judge_name
@@ -186,7 +187,7 @@ begin
       'expected', jsonb_array_length(e.teams) * greatest(
                     (select count(*) from judges where event_id = e.id),
                     (select count(distinct judge_key) from complete)),
-      'judges', coalesce((select jsonb_agg(jsonb_build_object('name', name, 'count', cnt) order by ord, name) from jprog), '[]'::jsonb),
+      'judges', coalesce((select jsonb_agg(jsonb_build_object('name', name, 'count', cnt, 'photo', photo) order by ord, name) from jprog), '[]'::jsonb),
       'rows', case when full_access then coalesce((
                  select jsonb_agg(jsonb_build_object(
                    'id', id, 'name', name, 'rank', rk, 'score', score, 'per', coalesce(per, '{}'::jsonb),
@@ -243,7 +244,7 @@ begin
   if not found then return null; end if;
   select * into e from events where id = j.event_id;
   return jsonb_build_object(
-    'judge', jsonb_build_object('id', j.id, 'name', j.name),
+    'judge', jsonb_build_object('id', j.id, 'name', j.name, 'photo', j.photo),
     'event', jsonb_build_object(
       'id', e.id, 'name', e.name, 'city', e.city, 'event_date', e.event_date, 'scale', e.scale,
       'status', e.status, 'criteria', e.criteria, 'teams', e.teams),
