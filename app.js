@@ -78,6 +78,12 @@
     if (!ls.length) return null;
     return el('div', { class: 'partner-strip ' + (cls || '') }, ls.map((u) => el('span', { class: 'partner' }, el('img', { src: u, alt: '', loading: 'lazy', decoding: 'async' }))));
   }
+  // 'super' | 'admin' (secondary admin) | 'viewer' (view only) | null
+  const roleFor = (id) => (S.isSuper ? 'super' : ((S.myEvents || []).find((x) => x.id === id) || {}).role || null);
+  const canManage = (id) => ['super', 'admin'].includes(roleFor(id));
+  const ROLE_LABEL = { admin: 'أدمن ثانوي', viewer: 'مطّلع' };
+  const roleSelect = (val, onChange, id) => { const sel = el('select', { class: 'role-sel', id, 'aria-label': T('الصلاحية') }, ['admin', 'viewer'].map((r) => el('option', { value: r, text: T(ROLE_LABEL[r]), selected: val === r }))); if (onChange) sel.addEventListener('change', () => onChange(sel.value)); return sel; };
+  const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const isUuid = (x) => UUID.test(x || '');
   const teamsById = (e) => new Map((e && e.teams ? e.teams : []).map((t, i) => [t.id, { ...t, no: teamNo(t, i) }]));
@@ -155,6 +161,7 @@
       const [events, current, overview] = await Promise.all([API.listEvents(), API.getCurrent(), API.adminOverview ? API.adminOverview().catch(() => null) : null]);
       a.events = events || []; a.current = current;
       if (overview) a.overview = new Map(overview.map((o) => [o.id, o]));
+      if (S.route === 'admin' && S.eventId === 'access' && S.isSuper) await loadAccess();
       // The hackathon in focus: the one being edited, or the one whose public screen is open.
       const focus = S.route === 'admin' ? (isUuid(S.eventId) ? S.eventId : null) : (isUuid(S.eventId) ? S.eventId : a.current || (a.events[0] && a.events[0].id) || null);
       a.viewId = focus && a.events.some((e) => e.id === focus) ? focus : null;
@@ -162,17 +169,22 @@
         const vid = a.viewId;
         const tasks = [API.eventResults(vid).then((r) => { a.results[vid] = r; }),
           API.listEditRequests(vid).then((r) => { a.requests[vid] = r || []; }).catch(() => { a.requests[vid] = []; })];
-        if (full || !a.judges[a.viewId]) tasks.push(API.listJudges(a.viewId).then((j) => { a.judges[a.viewId] = j || []; }));
+        if (full || !a.judges[a.viewId]) tasks.push((canManage(a.viewId) ? API.listJudges(a.viewId) : API.eventJudges(a.viewId)).then((j) => { a.judges[a.viewId] = j || []; }));
+        if (S.route === 'admin' && S.eventId === 'access') tasks.push(loadAccess());
         await Promise.all(tasks);
       }
     } catch (err) { console.warn(err); }
+  }
+  async function loadAccess() {
+    try { const [p, e] = await Promise.all([API.listProgramAccess(), API.listAllEventAdmins()]); S.access = { programs: p || [], events: e || [] }; }
+    catch (err) { console.warn(err); S.access = S.access || { programs: [], events: [], err: errCode(err) }; }
   }
   async function refreshAuth() {
     try { S.user = await API.getUser(); } catch { S.user = null; }
     // isSuper: the main organizer (all programs + dashboard). isAdmin: may manage at least one hackathon.
     try {
       const acc = S.user ? (API.myAccess ? await API.myAccess() : { super: await API.isAdmin(), events: [] }) : null;
-      S.isSuper = !!(acc && acc.super); S.myEvents = (acc && acc.events) || []; S.isAdmin = S.isSuper || S.myEvents.length > 0;
+      S.isSuper = !!(acc && acc.super); S.myEvents = ((acc && acc.events) || []).map((x) => (typeof x === 'string' ? { id: x, role: 'admin' } : x)); S.isAdmin = S.isSuper || S.myEvents.length > 0;
     } catch { S.isAdmin = false; S.isSuper = false; S.myEvents = []; }
   }
 
@@ -208,6 +220,9 @@
     document.querySelectorAll('.tab[data-route="live"], .tab[data-route="winners"]').forEach((t) => t.setAttribute('href', '#' + t.dataset.route + (fid ? '/' + fid : '')));
     const at = $('#adminTab'); if (at) at.setAttribute('href', S.route === 'admin' || !fid ? '#admin' : '#admin/' + fid);
     $('#adminTab').hidden = !S.isAdmin;
+    // Main organizer only: a shortcut to the programs dashboard in the top bar.
+    const ap = $('#allProgramsLink');
+    if (ap) { ap.hidden = !S.isSuper; if (S.route === 'admin' && !S.eventId) ap.setAttribute('aria-current', 'page'); else ap.removeAttribute('aria-current'); }
     // Judges (and anyone on the judge pages) see no navigation to results; organizers keep the tabs.
     const tabs = document.querySelector('.tabs'); if (tabs) tabs.hidden = S.route === 'judge' && !S.isAdmin;
     const brand = document.querySelector('.brand'); if (brand) brand.setAttribute('href', S.code ? '#j-' + S.code : '#judge');
@@ -642,7 +657,7 @@
       page.append(el('div', { id: 'allTeams' }, el('h2', { class: 'sec-h', text: T('ترتيب جميع الفرق') }), list));
     }
 
-    if (S.isAdmin && R && S.admin.events.some((x) => x.id === e.id)) {
+    if (S.isAdmin && R && canManage(e.id) && S.admin.events.some((x) => x.id === e.id)) {
       const rows = R.rows || [];
       const notes = tieNotes(rows);
       const fullTie = rows.slice(0, N).filter((r) => (notes[r.id] || '').startsWith(T('تعادل تام'))).map((r) => r.name);
@@ -869,6 +884,7 @@
       el('div', {}, el('h1', { text: T('لوحة البرامج والهاكاثونات') }), el('p', { class: 'lead', text: T('كل البرامج والهاكاثونات في مكان واحد. لكل هاكاثون محكّموه وروابطه وشاشاته، ويمكن تشغيل أكثر من هاكاثون في الوقت نفسه.') })),
       el('div', { class: 'row' },
         el('a', { class: 'btn primary', href: '#admin/new', id: 'newEventBtn' }, T('+ هاكاثون جديد')),
+        el('a', { class: 'btn', href: '#admin/access', id: 'accessBtn' }, T('الصلاحيات')),
         el('button', { class: 'btn ghost', type: 'button', onclick: async () => { await API.signOut(); S.adminDraft = null; S.adminDirty = false; await refreshAuth(); render(); } }, T('خروج')))));
     page.append(el('div', { class: 'stats' },
       stat(T('البرامج'), String(programs.size)),
@@ -909,35 +925,114 @@
     for (const x of a.events) grid.append(eventCard(x, ov.get(x.id) || {}));
     page.append(grid);
   }
-  function eventAdminsCard(eventId) {
+  function eventAccessCard(eventId, program) {
     const box = el('div', { class: 'card', id: 'eventAdmins' });
     const list = el('div', { class: 'list-edit' }, el('p', { class: 'small muted', style: 'margin:0', text: T('جارٍ التحميل…') }));
-    const inp = el('input', { type: 'email', id: 'eventAdminEmail', placeholder: 'name@example.com', dir: 'ltr', autocomplete: 'off', 'aria-label': T('بريد المسؤول') });
+    const inp = el('input', { type: 'email', id: 'eventAdminEmail', placeholder: 'name@example.com', dir: 'ltr', autocomplete: 'off', 'aria-label': T('البريد الإلكتروني') });
+    const role = roleSelect('admin', null, 'eventAdminRole');
     const load = async () => {
-      let rows = [];
-      try { rows = await API.listEventAdmins(eventId); } catch (err) { list.replaceChildren(el('p', { class: 'err', text: T('تعذّر التحميل: ') + errCode(err) })); return; }
+      let rows = [], prog = [];
+      try { [rows, prog] = await Promise.all([API.listEventAdmins(eventId), program ? API.listProgramAccess() : []]); }
+      catch (err) { list.replaceChildren(el('p', { class: 'err', text: T('تعذّر التحميل: ') + errCode(err) })); return; }
+      prog = (prog || []).filter((p) => p.program.trim().toLowerCase() === program.trim().toLowerCase());
       list.replaceChildren();
-      if (!rows.length) list.append(el('p', { class: 'small muted', style: 'margin:0', text: T('لا يوجد مسؤولون لهذا الهاكاثون؛ تديره أنت فقط.') }));
-      for (const r of rows) list.append(el('div', { class: 'le-row admin-row' },
-        el('span', { class: 'idx', 'aria-hidden': 'true', text: '👤' }), el('span', { dir: 'ltr', class: 'ea-email', text: r.email }),
-        el('button', { class: 'icon-btn', type: 'button', 'aria-label': T('إزالة الصلاحية عن ') + r.email, onclick: async () => {
-          try { await API.removeEventAdmin(eventId, r.email); toast(T('أُزيلت الصلاحية')); load(); } catch (err) { toast(T('تعذّر التحديث: ') + errCode(err)); }
-        } }, '✕')));
+      if (!rows.length && !prog.length) list.append(el('p', { class: 'small muted', style: 'margin:0', text: T('لا أحد غيرك يصل إلى هذا الهاكاثون.') }));
+      for (const r of rows) list.append(grantRow(r.email, r.role, null,
+        (v) => API.updateEventAdminRole(eventId, r.email, v), () => API.removeEventAdmin(eventId, r.email), load));
+      for (const p of prog) list.append(grantRow(p.email, p.role, T('من البرنامج: ') + p.program, null, null, load));
     };
     const add = async () => {
       const em = inp.value.trim().toLowerCase();
-      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) { toast(T('اكتب بريداً إلكترونياً صحيحاً')); inp.focus(); return; }
-      try { await API.addEventAdmin(eventId, em); inp.value = ''; toast(T('أُضيف المسؤول')); load(); }
+      if (!EMAIL_RE.test(em)) { toast(T('اكتب بريداً إلكترونياً صحيحاً')); inp.focus(); return; }
+      try { await API.addEventAdmin(eventId, em, role.value); inp.value = ''; toast(T('مُنحت الصلاحية')); load(); }
       catch (err) { toast(/duplicate|unique/i.test(errCode(err)) ? T('هذا البريد مضاف من قبل') : T('تعذّر الإضافة: ') + errCode(err)); }
     };
     inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); add(); } });
     box.append(
-      el('div', { class: 'sec-title' }, el('h2', { text: T('مسؤولو هذا الهاكاثون') }), el('span', { class: 'small muted', text: T('يديرون هذا الهاكاثون فقط') })),
+      el('div', { class: 'sec-title' }, el('h2', { text: T('صلاحيات هذا الهاكاثون') }), el('a', { class: 'small', href: '#admin/access' }, T('كل الصلاحيات ←'))),
       list,
-      el('div', { class: 'ea-form' }, inp, el('button', { class: 'btn', type: 'button', id: 'addEventAdmin', onclick: add }, T('+ إضافة مسؤول'))),
-      el('p', { class: 'small muted', style: 'margin:12px 0 0', text: T('يدخل المسؤول من صفحة الإدارة ببريده عبر «أرسل لي رابط الدخول»، فيرى هذا الهاكاثون وحده ولا يصل إلى لوحة البرامج أو الهاكاثونات الأخرى. الإضافة لا تُغيّر أي إعداد آخر، ولا تُحفظ مع زر الحفظ لأنها تُطبَّق فوراً.') }));
+      el('div', { class: 'ea-form' }, inp, role, el('button', { class: 'btn', type: 'button', id: 'addEventAdmin', onclick: add }, T('+ منح'))),
+      el('p', { class: 'small muted', style: 'margin:12px 0 0', text: T('أدمن ثانوي: يدير هذا الهاكاثون. مطّلع: يرى بياناته ونتائجه دون تعديل. يدخل صاحب الصلاحية من صفحة الإدارة ببريده عبر «أرسل لي رابط الدخول». تُطبَّق فوراً دون الحاجة إلى زر الحفظ.') }));
     load();
     return box;
+  }
+  // One permission line: email, role (editable when allowed), scope note, remove
+  function grantRow(email, role, note, onRole, onRemove, reload) {
+    return el('div', { class: 'grant-row' },
+      el('span', { class: 'g-who' }, el('span', { dir: 'ltr', class: 'ea-email', text: email }), note ? el('span', { class: 'small muted', text: note }) : null),
+      onRole ? roleSelect(role, async (v) => { try { await onRole(v); toast(T('حُدّثت الصلاحية')); reload(); } catch (err) { toast(T('تعذّر التحديث: ') + errCode(err)); } })
+        : el('span', { class: 'pill ' + role, text: T(ROLE_LABEL[role] || role) }),
+      onRemove ? el('button', { class: 'icon-btn', type: 'button', 'aria-label': T('إزالة الصلاحية عن ') + email, onclick: async () => {
+        try { await onRemove(); toast(T('أُزيلت الصلاحية')); reload(); } catch (err) { toast(T('تعذّر التحديث: ') + errCode(err)); }
+      } }, '✕') : el('span'));
+  }
+  function renderAccess(page) {
+    const a = S.admin, acc = S.access || { programs: [], events: [] };
+    const reload = async () => { await loadAccess(); render(); };
+    const programs = [...new Set([...a.events.map((x) => (x.program || '').trim()), ...acc.programs.map((p) => p.program.trim())].filter(Boolean))].sort((x, y) => x.localeCompare(y, 'ar'));
+    page.append(el('div', { class: 'page-head' }, el('div', {},
+      el('h1', { text: T('الصلاحيات') }),
+      el('p', { class: 'lead', text: T('امنح فريق العمل صلاحية على برنامج كامل أو على هاكاثون محدد. صاحب الصلاحية يرى نطاقه فقط، ولا يصل إلى لوحة البرامج ولا إلى هذه الصفحة.') }))));
+    // Grant form
+    const em = el('input', { type: 'email', id: 'grantEmail', placeholder: 'name@example.com', dir: 'ltr', autocomplete: 'off' });
+    const scope = el('select', { id: 'grantScope' },
+      el('option', { value: '', text: T('اختر النطاق…') }),
+      programs.length ? el('optgroup', { label: T('برنامج كامل (يشمل هاكاثوناته الحالية والقادمة)') }, programs.map((p) => el('option', { value: 'p:' + p, text: T('برنامج: ') + p }))) : null,
+      el('optgroup', { label: T('هاكاثون محدد') }, a.events.map((x) => el('option', { value: 'e:' + x.id, text: x.name + (x.program ? ' — ' + x.program : '') }))));
+    const role = roleSelect('viewer', null, 'grantRole');
+    const add = async () => {
+      const mail = em.value.trim().toLowerCase();
+      if (!EMAIL_RE.test(mail)) { toast(T('اكتب بريداً إلكترونياً صحيحاً')); em.focus(); return; }
+      if (!scope.value) { toast(T('اختر البرنامج أو الهاكاثون')); scope.focus(); return; }
+      try {
+        if (scope.value.startsWith('p:')) await API.addProgramAccess(scope.value.slice(2), mail, role.value);
+        else await API.addEventAdmin(scope.value.slice(2), mail, role.value);
+        em.value = ''; toast(T('مُنحت الصلاحية')); reload();
+      } catch (err) { toast(/duplicate|unique/i.test(errCode(err)) ? T('لهذا البريد صلاحية على النطاق نفسه؛ غيّرها من القائمة') : T('تعذّر الإضافة: ') + errCode(err)); }
+    };
+    em.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); add(); } });
+    page.append(el('div', { class: 'admin-grid' },
+      el('div', { class: 'card', id: 'grantCard' },
+        el('div', { class: 'sec-title' }, el('h2', { text: T('منح صلاحية') })),
+        el('div', { class: 'fields' },
+          el('label', { class: 'f', style: 'grid-column:1/-1' }, T('البريد الإلكتروني'), em),
+          el('label', { class: 'f', style: 'grid-column:1/-1' }, T('النطاق'), scope),
+          el('label', { class: 'f' }, T('الصلاحية'), role)),
+        el('div', { class: 'row', style: 'margin-top:12px' }, el('button', { class: 'btn primary', type: 'button', id: 'grantBtn', onclick: add }, T('منح الصلاحية')))),
+      el('div', { class: 'card role-help' },
+        el('div', { class: 'sec-title' }, el('h2', { text: T('أنواع الصلاحيات') })),
+        el('div', { class: 'rh' }, el('span', { class: 'pill admin', text: T('أدمن ثانوي') }), el('p', { text: T('يدير الهاكاثونات ضمن نطاقه: الفرق والمحكّمين والمعايير والهوية وحالة التقييم وطلبات التعديل وإعلان الفائزين. لا يُنشئ هاكاثونات ولا يمنح صلاحيات ولا ينقل هاكاثوناً إلى برنامج آخر.') })),
+        el('div', { class: 'rh' }, el('span', { class: 'pill viewer', text: T('مطّلع') }), el('p', { text: T('يرى الهاكاثونات ضمن نطاقه ونتائجها كاملة ويصدّر تقاريرها، دون أي تعديل، ولا تظهر له روابط المحكّمين الخاصة.') })),
+        el('p', { class: 'small muted', style: 'margin:0', text: T('الدخول: يكتب صاحب الصلاحية بريده في صفحة الإدارة ويضغط «أرسل لي رابط الدخول».') }))));
+    if (acc.err) page.append(el('div', { class: 'notice warn' }, el('p', { text: T('تعذّر تحميل الصلاحيات: ') + acc.err })));
+    // Current grants, by program
+    const q = (S.accessQ || '').trim().toLowerCase();
+    const search = el('input', { type: 'search', id: 'accessSearch', placeholder: T('ابحث بالبريد أو البرنامج أو الهاكاثون'), 'aria-label': T('بحث') }); search.value = S.accessQ || '';
+    search.addEventListener('input', () => { S.accessQ = search.value; render(); });
+    const people = new Set([...acc.programs.map((p) => p.email), ...acc.events.map((x) => x.email)]);
+    page.append(el('div', { class: 'dash-tools' }, el('h2', { class: 'sec-h', style: 'margin:0' }, T('الصلاحيات الحالية'), el('span', { class: 'muted small tnum', text: ' · ' + people.size + ' ' + T('شخص') })), search));
+    const evById = new Map(a.events.map((x) => [x.id, x]));
+    const match = (...xs) => !q || xs.some((v) => String(v || '').toLowerCase().includes(q));
+    let shown = 0;
+    const groups = [...programs, ''];
+    for (const p of groups) {
+      const pRows = acc.programs.filter((g) => g.program.trim().toLowerCase() === p.toLowerCase() && p && match(g.email, p));
+      const evs = a.events.filter((x) => (x.program || '').trim().toLowerCase() === p.toLowerCase());
+      const evBlocks = evs.map((x) => ({ x, rows: acc.events.filter((g) => g.event_id === x.id && match(g.email, x.name, p)) })).filter((b) => b.rows.length);
+      if (!pRows.length && !evBlocks.length) continue;
+      const card = el('div', { class: 'card access-group' }, el('div', { class: 'sec-title' }, el('h2', { text: p || T('بدون برنامج') }), p ? el('span', { class: 'small muted', text: evs.length + ' ' + T('هاكاثون') }) : null));
+      if (pRows.length) {
+        card.append(el('b', { class: 'bs-h', text: T('على البرنامج كاملاً') }));
+        for (const g of pRows) { shown++; card.append(grantRow(g.email, g.role, null, (v) => API.updateProgramAccessRole(g.program, g.email, v), () => API.removeProgramAccess(g.program, g.email), reload)); }
+      }
+      for (const b of evBlocks) {
+        card.append(el('b', { class: 'bs-h' }, T('هاكاثون: '), el('a', { href: '#admin/' + b.x.id, text: b.x.name })));
+        for (const g of b.rows) { shown++; card.append(grantRow(g.email, g.role, null, (v) => API.updateEventAdminRole(g.event_id, g.email, v), () => API.removeEventAdmin(g.event_id, g.email), reload)); }
+      }
+      page.append(card);
+    }
+    const orphan = acc.events.filter((g) => !evById.has(g.event_id));
+    if (!shown && !orphan.length) page.append(el('div', { class: 'card empty' }, el('h2', { text: q ? T('لا توجد نتائج مطابقة.') : T('لم تُمنح أي صلاحية بعد') }), q ? null : el('p', { text: T('استخدم نموذج «منح صلاحية» أعلاه.') })));
   }
   function eventCard(x, o) {
     const b = x.branding || {}, teams = Number(o.teams) || (x.teams || []).length, judges = Number(o.judges) || 0;
@@ -953,6 +1048,7 @@
         el('span', { class: 'pill ' + (x.status || 'draft'), text: STATUS[x.status] || STATUS.draft }),
         el('span', { class: 'pill ' + (x.active === false ? '' : 'pub'), text: x.active === false ? T('غير منشور') : T('منشور') }),
         x.id === S.admin.current ? el('span', { class: 'pill', text: '★ ' + T('الافتراضي') }) : null,
+        !S.isSuper && roleFor(x.id) ? el('span', { class: 'pill ' + roleFor(x.id), text: T(ROLE_LABEL[roleFor(x.id)]) }) : null,
         Number(o.requests) ? el('span', { class: 'pill req', text: T('طلبات تعديل: ') + o.requests }) : null,
         dirty ? el('span', { class: 'pill req', text: T('تعديلات غير محفوظة') }) : null),
       el('div', { class: 'ev-metrics' },
@@ -995,6 +1091,11 @@
       if (a.events.length === 1) { location.replace('#admin/' + a.events[0].id); return; }
       return renderMyEvents(page);
     }
+    if (S.eventId === 'access') {
+      if (S.isSuper) return renderAccess(page);
+      page.append(el('div', { class: 'card empty' }, el('h2', { text: T('صفحة الصلاحيات للمنظّم الرئيسي فقط') }), el('a', { class: 'btn', href: '#admin' }, T('→ هاكاثوناتك'))));
+      return;
+    }
     if (S.eventId === 'new' && !S.isSuper) {
       page.append(el('div', { class: 'card empty' }, el('h2', { text: T('إنشاء الهاكاثونات للمنظّم الرئيسي فقط') }), el('a', { class: 'btn', href: '#admin' }, T('→ هاكاثوناتك'))));
       return;
@@ -1010,7 +1111,7 @@
     const mark = () => { S.adminDirty = true; updateSaveBar(); };
 
     page.append(el('div', { class: 'page-head' },
-      el('div', {}, (S.isSuper || a.events.length > 1) ? el('a', { class: 'back-link', href: '#admin' }, S.isSuper ? T('→ كل البرامج') : T('→ هاكاثوناتك')) : el('span', { class: 'back-link', text: T('صلاحيتك: إدارة هذا الهاكاثون') }), el('h1', { text: d.id ? d.name || T('إدارة الهاكاثون') : T('هاكاثون جديد') }), el('p', { class: 'lead', text: T('حدّد المعايير والأوزان والمشاريع والمحكّمين وهوية البرنامج، ثم افتح باب التقييم.') })),
+      el('div', {}, S.isSuper ? null : el('span', { class: 'back-link role-tag ' + (roleFor(d.id) || ''), text: roleFor(d.id) === 'viewer' ? T('صلاحيتك: اطلاع فقط') : T('صلاحيتك: إدارة هذا الهاكاثون') }), el('h1', { text: d.id ? d.name || T('إدارة الهاكاثون') : T('هاكاثون جديد') }), el('p', { class: 'lead', text: T('حدّد المعايير والأوزان والمشاريع والمحكّمين وهوية البرنامج، ثم افتح باب التقييم.') })),
       el('div', { class: 'row' },
         d.id ? el('a', { class: 'btn', href: '#live/' + d.id }, T('شاشة النتائج')) : null,
         d.id ? el('a', { class: 'btn', href: '#winners/' + d.id }, T('شاشة الفائزين')) : null,
@@ -1044,7 +1145,7 @@
     // Basic info
     const fName = el('input', { type: 'text', id: 'evName', placeholder: T('مثال: جادة ثون مكة المكرمة') }); fName.value = d.name;
     const progs = [...new Set(a.events.map((x) => (x.program || '').trim()).filter(Boolean))];
-    const fProg = el('input', { type: 'text', id: 'evProgram', list: 'programList', placeholder: T('مثال: جادة ثون، برنامج الريادة…') }); fProg.value = d.program || '';
+    const fProg = el('input', { type: 'text', id: 'evProgram', list: 'programList', disabled: !S.isSuper, title: S.isSuper ? null : T('تغيير البرنامج للمنظّم الرئيسي فقط'), placeholder: T('مثال: جادة ثون، برنامج الريادة…') }); fProg.value = d.program || '';
     fProg.addEventListener('input', () => { d.program = fProg.value; mark(); });
     const progList = el('datalist', { id: 'programList' }, progs.map((p) => el('option', { value: p })));
     fName.addEventListener('input', () => { d.name = fName.value; mark(); });
@@ -1210,7 +1311,7 @@
       jl.append(el('div', { class: 'le-row judge' },
         el('span', { class: 'idx', text: String(i + 1) }), pBtn, pFile, inp,
         el('span', { class: 'small muted tnum jstat', style: 'white-space:nowrap', text: c == null ? T('جديد') : T('قيّم ') + c + '/' + ((e && e.teams.length) || 0) }),
-        j.code ? el('button', { class: 'btn ghost small', type: 'button', onclick: () => copyText(judgeLink(j.code)) }, T('نسخ رابطه')) : el('span', { class: 'small muted', text: T('احفظ لإنشاء رابطه') }),
+        j.code ? el('button', { class: 'btn ghost small', type: 'button', onclick: () => copyText(judgeLink(j.code)) }, T('نسخ رابطه')) : el('span', { class: 'small muted', text: j.id ? '' : T('احفظ لإنشاء رابطه') }),
         el('button', { class: 'icon-btn', type: 'button', 'aria-label': T('حذف المحكّم'), onclick: () => { const r = d.judges.splice(i, 1)[0]; if (r.id) d.removedJudges.push(r.id); mark(); render(); } }, '✕')));
     });
     if (!d.judges.length) jl.append(el('p', { class: 'muted small', style: 'margin:0', text: T('لا يوجد محكّمون بعد. حدّد العدد أو أضف الأسماء.') }));
@@ -1238,8 +1339,8 @@
     jCard.append(el('p', { class: 'small muted', style: 'margin:12px 0 0', text: T('لكل محكّم رابط خاص باسمه؛ أرسله له ليقيّم مباشرة دون تسجيل دخول. أضف صورته بالضغط على الدائرة بجانب اسمه لتظهر في صفحة الترحيب به. تصحيح اسم المحكّم يبقي رابطه وتقييماته، وحذفه يلغي رابطه مع بقاء تقييماته محسوبة.') }));
     right.append(jCard);
 
-    // Per-hackathon admins (managed by the main organizer only)
-    if (S.isSuper && d.id) right.append(eventAdminsCard(d.id));
+    // Access for this hackathon (main organizer only)
+    if (S.isSuper && d.id) right.append(eventAccessCard(d.id, (e && e.program) || ''));
 
     // Status
     const stSel = el('select', { id: 'evStatus' }, ...Object.entries(STATUS).map(([k, v]) => el('option', { value: k, text: v, selected: d.status === k })));
@@ -1273,13 +1374,21 @@
     // Export + links
     const ex = el('div', { class: 'card', style: 'display:flex;flex-direction:column;gap:12px' }, el('div', { class: 'sec-title' }, el('h2', { text: T('التصدير والروابط') })));
     if (e && d.id) ex.append(el('div', { class: 'row' },
-      el('button', { class: 'btn', type: 'button', onclick: () => exportCsv(e, 'ranking') }, T('تنزيل الترتيب (CSV)')),
-      el('button', { class: 'btn', type: 'button', onclick: () => exportCsv(e, 'raw') }, T('تنزيل كل التقييمات (CSV)'))));
+      el('button', { class: 'btn ro-ok', type: 'button', onclick: () => exportCsv(e, 'ranking') }, T('تنزيل الترتيب (CSV)')),
+      el('button', { class: 'btn ro-ok', type: 'button', onclick: () => exportCsv(e, 'raw') }, T('تنزيل كل التقييمات (CSV)'))));
     ex.append(el('div', { class: 'link-box' },
       el('span', { text: T('شاشة القاعة (النتائج المباشرة):') }), el('code', { text: d.id ? siteBase() + '#live/' + d.id : T('تظهر بعد الحفظ') }),
       el('span', { text: T('شاشة إعلان الفائزين:') }), el('code', { text: d.id ? siteBase() + '#winners/' + d.id : T('تظهر بعد الحفظ') }),
       el('span', { class: 'muted', text: T('لكل هاكاثون روابطه الخاصة، فيمكن تشغيل أكثر من هاكاثون في الوقت نفسه. روابط المحكّمين في قسم لجنة التحكيم أعلاه.') })));
     page.append(ex);
+
+    // View-only members: everything visible, nothing editable (the database refuses edits as well).
+    if (d.id && roleFor(d.id) === 'viewer') {
+      page.querySelectorAll('input, select, textarea, button:not(.ro-ok)').forEach((n) => { n.disabled = true; });
+      page.querySelectorAll('.icon-btn, #saveBar, details.bulk-add, #addTeamBox, .logo-plus').forEach((n) => { n.hidden = true; });
+      const head = page.querySelector('.page-head');
+      if (head) head.after(el('div', { class: 'notice' }, el('p', { text: T('لديك صلاحية اطلاع على هذا الهاكاثون: ترى بياناته ونتائجه وتصدّر تقاريره، دون تعديل. روابط المحكّمين الخاصة لا تظهر لك.') })));
+    }
   }
 
   function cleanBrand(b) {
@@ -1394,10 +1503,10 @@
     const jm = /^j-([0-9a-f]{32})$/i.exec(h);
     const prevCode = S.code;
     S.code = jm ? jm[1].toLowerCase() : null;
-    const pm = /^(live|winners|admin)\/([0-9a-f-]{36}|new)$/i.exec(h);
+    const pm = /^(live|winners|admin)\/([0-9a-f-]{36}|new|access)$/i.exec(h);
     const prevKey = S.route + '/' + S.eventId;
     S.route = jm ? 'judge' : /access_token=|error_code=|type=recovery/.test(h) ? 'admin' : pm ? pm[1] : (['judge', 'live', 'winners', 'admin'].includes(h) ? h : 'judge');
-    S.eventId = pm && !(pm[2] === 'new' && pm[1] !== 'admin') ? pm[2].toLowerCase() : null;
+    S.eventId = pm && !(/^(new|access)$/i.test(pm[2]) && pm[1] !== 'admin') ? pm[2].toLowerCase() : null;
     if (S.code !== prevCode) { S.js = null; S.jsErr = null; S.selTeam = null; }
     if (prevKey !== S.route + '/' + S.eventId) { lastPositions = new Map(); if (S.route !== 'admin') S.pub = null; if (S.isAdmin && S.loaded) await loadAdmin(true); }
     S.lastReveal = null;

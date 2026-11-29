@@ -87,31 +87,71 @@ as $$
   );
 $$;
 
--- Per-hackathon admins: manage only the hackathons assigned to them (no dashboard, no other events)
+-- Access for team members, granted by the main organizer:
+--   role 'admin'  = secondary admin (manages), role 'viewer' = view only
+--   scope: one hackathon (event_admins) or a whole program, i.e. every hackathon whose program matches (program_access)
 create table if not exists public.event_admins (
   event_id   uuid not null references public.events(id) on delete cascade,
   email      text not null check (email = lower(email) and position('@' in email) > 1),
   created_at timestamptz not null default now(),
   primary key (event_id, email)
 );
+alter table public.event_admins add column if not exists role text not null default 'admin';
+alter table public.event_admins drop constraint if exists event_admins_role_check;
+alter table public.event_admins add constraint event_admins_role_check check (role in ('admin', 'viewer'));
 
-create or replace function public.can_manage(p_event_id uuid)
-returns boolean
+create table if not exists public.program_access (
+  program    text not null check (length(trim(program)) > 0),
+  email      text not null check (email = lower(email) and position('@' in email) > 1),
+  role       text not null default 'viewer' check (role in ('admin', 'viewer')),
+  created_at timestamptz not null default now(),
+  primary key (program, email)
+);
+
+create or replace function public.my_email()
+returns text language sql stable as $$ select lower(coalesce(auth.jwt() ->> 'email', '')) $$;
+
+-- 'super' | 'admin' | 'viewer' | null — the strongest grant wins
+create or replace function public.access_role(p_event_id uuid)
+returns text
 language sql stable security definer set search_path = public
 as $$
-  select public.is_admin() or exists (
-    select 1 from public.event_admins
-    where event_id = p_event_id and email = lower(coalesce(auth.jwt() ->> 'email', ''))
-  );
+  select case
+    when public.is_admin() then 'super'
+    else (
+      select case when bool_or(r = 'admin') then 'admin' when count(*) > 0 then 'viewer' end
+      from (
+        select role as r from public.event_admins where event_id = p_event_id and email = public.my_email()
+        union all
+        select pa.role from public.program_access pa join public.events e on e.id = p_event_id
+        where e.program <> '' and lower(trim(pa.program)) = lower(trim(e.program)) and pa.email = public.my_email()
+      ) g)
+  end;
 $$;
 
+create or replace function public.can_manage(p_event_id uuid)
+returns boolean language sql stable security definer set search_path = public
+as $$ select coalesce(public.access_role(p_event_id) in ('super', 'admin'), false) $$;
+
+create or replace function public.can_view(p_event_id uuid)
+returns boolean language sql stable security definer set search_path = public
+as $$ select public.access_role(p_event_id) is not null $$;
+
 create or replace function public.is_staff()
-returns boolean
-language sql stable security definer set search_path = public
+returns boolean language sql stable security definer set search_path = public
 as $$
-  select public.is_admin() or exists (
-    select 1 from public.event_admins where email = lower(coalesce(auth.jwt() ->> 'email', ''))
-  );
+  select public.is_admin()
+    or exists (select 1 from public.event_admins where email = public.my_email())
+    or exists (select 1 from public.program_access where email = public.my_email());
+$$;
+
+-- May upload logos/photos: the main organizer or anyone holding an admin grant
+create or replace function public.can_upload()
+returns boolean language sql stable security definer set search_path = public
+as $$
+  select public.is_admin()
+    or exists (select 1 from public.event_admins where email = public.my_email() and role = 'admin')
+    or exists (select 1 from public.program_access where email = public.my_email() and role = 'admin');
 $$;
 
 create or replace function public.my_access()
@@ -120,12 +160,38 @@ language sql stable security definer set search_path = public
 as $$
   select jsonb_build_object(
     'super', public.is_admin(),
-    'events', coalesce((select jsonb_agg(event_id) from public.event_admins
-                        where email = lower(coalesce(auth.jwt() ->> 'email', ''))), '[]'::jsonb));
+    'events', coalesce((select jsonb_agg(jsonb_build_object('id', e.id, 'role', r.role))
+                        from public.events e cross join lateral (select public.access_role(e.id) as role) r
+                        where r.role in ('admin', 'viewer')), '[]'::jsonb));
+$$;
+
+-- Only the main organizer may move a hackathon between programs (it changes who can access it).
+create or replace function public.guard_program_change()
+returns trigger language plpgsql security definer set search_path = public
+as $$
+begin
+  if new.program is distinct from old.program and not public.is_admin() then
+    raise exception 'program_change_not_allowed';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists events_guard_program on public.events;
+create trigger events_guard_program before update on public.events for each row execute function public.guard_program_change();
+
+-- Judges list for view-only members: names and photos, never the private scoring links
+create or replace function public.event_judges(p_event_id uuid)
+returns jsonb
+language sql stable security definer set search_path = public
+as $$
+  select case when public.can_view(p_event_id) then coalesce((
+    select jsonb_agg(jsonb_build_object('id', id, 'name', name, 'position', position, 'photo', photo) order by position)
+    from public.judges where event_id = p_event_id), '[]'::jsonb) else '[]'::jsonb end;
 $$;
 
 alter table public.events   enable row level security;
 alter table public.event_admins enable row level security;
+alter table public.program_access enable row level security;
 alter table public.judges   enable row level security;
 alter table public.scores   enable row level security;
 alter table public.settings enable row level security;
@@ -140,13 +206,13 @@ create policy admin_all on public.scores   for all to authenticated using (publi
 drop policy if exists admin_all on public.settings;
 create policy admin_all on public.settings for all to authenticated using (public.is_admin()) with check (public.is_admin());
 drop policy if exists event_admin_read on public.events;
-create policy event_admin_read on public.events for select to authenticated using (public.can_manage(id));
+create policy event_admin_read on public.events for select to authenticated using (public.can_view(id));
 drop policy if exists event_admin_update on public.events;
 create policy event_admin_update on public.events for update to authenticated using (public.can_manage(id)) with check (public.can_manage(id));
 drop policy if exists event_admin_all on public.judges;
 create policy event_admin_all on public.judges for all to authenticated using (public.can_manage(event_id)) with check (public.can_manage(event_id));
 drop policy if exists event_admin_scores on public.scores;
-create policy event_admin_scores on public.scores for select to authenticated using (public.can_manage(event_id));
+create policy event_admin_scores on public.scores for select to authenticated using (public.can_view(event_id));
 drop policy if exists event_admin_scores_upd on public.scores;
 create policy event_admin_scores_upd on public.scores for update to authenticated using (public.can_manage(event_id)) with check (public.can_manage(event_id));
 drop policy if exists event_admin_settings on public.settings;
@@ -154,7 +220,11 @@ create policy event_admin_settings on public.settings for select to authenticate
 drop policy if exists admin_all on public.event_admins;
 create policy admin_all on public.event_admins for all to authenticated using (public.is_admin()) with check (public.is_admin());
 drop policy if exists own_read on public.event_admins;
-create policy own_read on public.event_admins for select to authenticated using (email = lower(coalesce(auth.jwt() ->> 'email', '')));
+create policy own_read on public.event_admins for select to authenticated using (email = public.my_email() or public.can_manage(event_id));
+drop policy if exists admin_all on public.program_access;
+create policy admin_all on public.program_access for all to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists own_read on public.program_access;
+create policy own_read on public.program_access for select to authenticated using (email = public.my_email());
 drop policy if exists admin_read on public.admins;
 create policy admin_read on public.admins  for select to authenticated using (public.is_admin());
 -- لا توجد سياسات للزوار (anon): لا يقرؤون الجداول مباشرة، بل عبر الدوال أدناه فقط.
@@ -169,7 +239,7 @@ language plpgsql stable security definer set search_path = public
 as $$
 declare
   e events;
-  admin_view boolean := public.can_manage(p_event_id);
+  admin_view boolean := public.can_view(p_event_id);
   full_access boolean;
   res jsonb;
 begin
@@ -283,7 +353,7 @@ begin
   if p_event_id is null then
     select * into e from events where id = cur;
   else
-    select * into e from events where id = p_event_id and (active or id = cur or public.can_manage(id));
+    select * into e from events where id = p_event_id and (active or id = cur or public.can_view(id));
   end if;
   if not found then return jsonb_build_object('event', null); end if;
   return jsonb_build_object(
@@ -405,12 +475,21 @@ begin
                    and (s.judge_id is null or s.judge_id in (select id from judges where event_id = e.id))),
       'requests', (select count(*) from scores s where s.event_id = e.id and s.edit_requested),
       'last_score', (select max(updated_at) from scores s where s.event_id = e.id)))
-    from events e where public.can_manage(e.id)), '[]'::jsonb);
+    from events e where public.can_view(e.id)), '[]'::jsonb);
 end;
 $$;
 revoke all on function public.admin_overview() from public;
 grant execute on function public.admin_overview() to authenticated;
 revoke all on function public.can_manage(uuid) from public;
+revoke all on function public.can_view(uuid) from public;
+revoke all on function public.access_role(uuid) from public;
+revoke all on function public.can_upload() from public;
+revoke all on function public.event_judges(uuid) from public;
+grant execute on function public.can_view(uuid) to anon, authenticated;
+grant execute on function public.access_role(uuid) to anon, authenticated;
+grant execute on function public.can_upload() to anon, authenticated;
+grant execute on function public.my_email() to anon, authenticated;
+grant execute on function public.event_judges(uuid) to authenticated;
 revoke all on function public.is_staff() from public;
 revoke all on function public.my_access() from public;
 grant execute on function public.can_manage(uuid) to anon, authenticated;
@@ -429,10 +508,10 @@ values ('logos', 'logos', true, 10485760, array['image/png', 'image/jpeg', 'imag
 on conflict (id) do update set public = true, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
 
 drop policy if exists logos_admin_select on storage.objects;
-create policy logos_admin_select on storage.objects for select to authenticated using (bucket_id = 'logos' and public.is_staff());
+create policy logos_admin_select on storage.objects for select to authenticated using (bucket_id = 'logos' and public.can_upload());
 drop policy if exists logos_admin_insert on storage.objects;
-create policy logos_admin_insert on storage.objects for insert to authenticated with check (bucket_id = 'logos' and public.is_staff());
+create policy logos_admin_insert on storage.objects for insert to authenticated with check (bucket_id = 'logos' and public.can_upload());
 drop policy if exists logos_admin_update on storage.objects;
-create policy logos_admin_update on storage.objects for update to authenticated using (bucket_id = 'logos' and public.is_staff()) with check (bucket_id = 'logos' and public.is_staff());
+create policy logos_admin_update on storage.objects for update to authenticated using (bucket_id = 'logos' and public.can_upload()) with check (bucket_id = 'logos' and public.can_upload());
 drop policy if exists logos_admin_delete on storage.objects;
-create policy logos_admin_delete on storage.objects for delete to authenticated using (bucket_id = 'logos' and public.is_staff());
+create policy logos_admin_delete on storage.objects for delete to authenticated using (bucket_id = 'logos' and public.can_upload());
