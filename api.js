@@ -13,7 +13,8 @@
     configured: true,
 
     // للجميع
-    publicState: async () => ok(await sb.rpc('public_state')),
+    publicState: async (eventId) => ok(await sb.rpc('public_state', eventId ? { p_event_id: eventId } : {})),
+    adminOverview: async () => ok(await sb.rpc('admin_overview')),
     eventResults: async (id) => ok(await sb.rpc('event_results', { p_event_id: id })),
 
     // للمحكّمين
@@ -29,6 +30,11 @@
     signIn: async (email, password) => ok(await sb.auth.signInWithPassword({ email, password })),
     signOut: async () => { await sb.auth.signOut(); },
     isAdmin: async () => !!ok(await sb.rpc('is_admin')),
+    myAccess: async () => ok(await sb.rpc('my_access')),
+    magicLink: async (email, redirectTo) => ok(await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: redirectTo, shouldCreateUser: true } })),
+    listEventAdmins: async (eventId) => ok(await sb.from('event_admins').select('email,created_at').eq('event_id', eventId).order('created_at')),
+    addEventAdmin: async (eventId, email) => ok(await sb.from('event_admins').insert({ event_id: eventId, email: String(email).trim().toLowerCase() })),
+    removeEventAdmin: async (eventId, email) => ok(await sb.from('event_admins').delete().eq('event_id', eventId).eq('email', email)),
     listEvents: async () => ok(await sb.from('events').select('*').order('created_at', { ascending: false })),
     getCurrent: async () => { const d = ok(await sb.from('settings').select('current_event').eq('id', 1).maybeSingle()); return d ? d.current_event : null; },
     setCurrent: async (id) => ok(await sb.from('settings').update({ current_event: id }).eq('id', 1)),

@@ -23,7 +23,13 @@ create table if not exists public.events (
 
 -- عدد الفائزين (3 أو 5 أو 7) والكشف التدريجي حتى 7 مراكز
 alter table public.events add column if not exists winners_count int not null default 3;
-alter table public.events add column if not exists branding jsonb not null default '{}'::jsonb;  -- {title, logo, partners[], guide, guide_name, primary, secondary, palette[]}
+alter table public.events add column if not exists branding jsonb not null default '{}'::jsonb;
+alter table public.events add column if not exists program text not null default '';
+alter table public.events add column if not exists active boolean;
+-- Hackathons that existed before multi-event support stay reachable; new ones are published by default.
+update public.events e set active = (e.id = (select current_event from public.settings where id = 1)) where e.active is null;
+alter table public.events alter column active set default true;
+alter table public.events alter column active set not null;  -- {title, logo, partners[], guide, guide_name, primary, secondary, palette[]}
 alter table public.events drop constraint if exists events_winners_count_check;
 alter table public.events add constraint events_winners_count_check check (winners_count in (3, 5, 7));
 alter table public.events drop constraint if exists events_reveal_check;
@@ -81,7 +87,45 @@ as $$
   );
 $$;
 
+-- Per-hackathon admins: manage only the hackathons assigned to them (no dashboard, no other events)
+create table if not exists public.event_admins (
+  event_id   uuid not null references public.events(id) on delete cascade,
+  email      text not null check (email = lower(email) and position('@' in email) > 1),
+  created_at timestamptz not null default now(),
+  primary key (event_id, email)
+);
+
+create or replace function public.can_manage(p_event_id uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select public.is_admin() or exists (
+    select 1 from public.event_admins
+    where event_id = p_event_id and email = lower(coalesce(auth.jwt() ->> 'email', ''))
+  );
+$$;
+
+create or replace function public.is_staff()
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select public.is_admin() or exists (
+    select 1 from public.event_admins where email = lower(coalesce(auth.jwt() ->> 'email', ''))
+  );
+$$;
+
+create or replace function public.my_access()
+returns jsonb
+language sql stable security definer set search_path = public
+as $$
+  select jsonb_build_object(
+    'super', public.is_admin(),
+    'events', coalesce((select jsonb_agg(event_id) from public.event_admins
+                        where email = lower(coalesce(auth.jwt() ->> 'email', ''))), '[]'::jsonb));
+$$;
+
 alter table public.events   enable row level security;
+alter table public.event_admins enable row level security;
 alter table public.judges   enable row level security;
 alter table public.scores   enable row level security;
 alter table public.settings enable row level security;
@@ -95,6 +139,22 @@ drop policy if exists admin_all on public.scores;
 create policy admin_all on public.scores   for all to authenticated using (public.is_admin()) with check (public.is_admin());
 drop policy if exists admin_all on public.settings;
 create policy admin_all on public.settings for all to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists event_admin_read on public.events;
+create policy event_admin_read on public.events for select to authenticated using (public.can_manage(id));
+drop policy if exists event_admin_update on public.events;
+create policy event_admin_update on public.events for update to authenticated using (public.can_manage(id)) with check (public.can_manage(id));
+drop policy if exists event_admin_all on public.judges;
+create policy event_admin_all on public.judges for all to authenticated using (public.can_manage(event_id)) with check (public.can_manage(event_id));
+drop policy if exists event_admin_scores on public.scores;
+create policy event_admin_scores on public.scores for select to authenticated using (public.can_manage(event_id));
+drop policy if exists event_admin_scores_upd on public.scores;
+create policy event_admin_scores_upd on public.scores for update to authenticated using (public.can_manage(event_id)) with check (public.can_manage(event_id));
+drop policy if exists event_admin_settings on public.settings;
+create policy event_admin_settings on public.settings for select to authenticated using (public.is_staff());
+drop policy if exists admin_all on public.event_admins;
+create policy admin_all on public.event_admins for all to authenticated using (public.is_admin()) with check (public.is_admin());
+drop policy if exists own_read on public.event_admins;
+create policy own_read on public.event_admins for select to authenticated using (email = lower(coalesce(auth.jwt() ->> 'email', '')));
 drop policy if exists admin_read on public.admins;
 create policy admin_read on public.admins  for select to authenticated using (public.is_admin());
 -- لا توجد سياسات للزوار (anon): لا يقرؤون الجداول مباشرة، بل عبر الدوال أدناه فقط.
@@ -109,13 +169,13 @@ language plpgsql stable security definer set search_path = public
 as $$
 declare
   e events;
-  admin_view boolean := public.is_admin();
+  admin_view boolean := public.can_manage(p_event_id);
   full_access boolean;
   res jsonb;
 begin
   select * into e from events where id = p_event_id;
   if not found then return null; end if;
-  if not admin_view and p_event_id is distinct from (select current_event from settings where id = 1) then
+  if not admin_view and not e.active and p_event_id is distinct from (select current_event from settings where id = 1) then
     return null;
   end if;
   full_access := admin_view or e.live_visible or e.reveal >= e.winners_count;
@@ -213,13 +273,18 @@ $$;
 
 -- ---------- ما يراه الجمهور ----------
 
-create or replace function public.public_state()
+drop function if exists public.public_state();
+create or replace function public.public_state(p_event_id uuid default null)
 returns jsonb
 language plpgsql stable security definer set search_path = public
 as $$
-declare e events;
+declare e events; cur uuid := (select current_event from settings where id = 1);
 begin
-  select ev.* into e from settings s join events ev on ev.id = s.current_event where s.id = 1;
+  if p_event_id is null then
+    select * into e from events where id = cur;
+  else
+    select * into e from events where id = p_event_id and (active or id = cur or public.can_manage(id));
+  end if;
   if not found then return jsonb_build_object('event', null); end if;
   return jsonb_build_object(
     'event', jsonb_build_object(
@@ -315,13 +380,42 @@ end;
 $$;
 
 revoke all on function public.event_results(uuid) from public;
-revoke all on function public.public_state() from public;
+revoke all on function public.public_state(uuid) from public;
 revoke all on function public.judge_session(text) from public;
 revoke all on function public.submit_score(text, text, jsonb, boolean, text) from public;
 revoke all on function public.is_admin() from public;
 revoke all on function public.request_edit(text, text, text) from public;
 grant execute on function public.event_results(uuid) to anon, authenticated;
-grant execute on function public.public_state() to anon, authenticated;
+grant execute on function public.public_state(uuid) to anon, authenticated;
+
+-- Admin dashboard: one row of counts per hackathon
+create or replace function public.admin_overview()
+returns jsonb
+language plpgsql stable security definer set search_path = public
+as $$
+begin
+  if not public.is_staff() then return '[]'::jsonb; end if;
+  return coalesce((
+    select jsonb_agg(jsonb_build_object(
+      'id', e.id,
+      'teams', jsonb_array_length(e.teams),
+      'judges', (select count(*) from judges j where j.event_id = e.id),
+      'scores', (select count(*) from scores s where s.event_id = e.id
+                   and s.team_id in (select t ->> 'id' from jsonb_array_elements(e.teams) t)
+                   and (s.judge_id is null or s.judge_id in (select id from judges where event_id = e.id))),
+      'requests', (select count(*) from scores s where s.event_id = e.id and s.edit_requested),
+      'last_score', (select max(updated_at) from scores s where s.event_id = e.id)))
+    from events e where public.can_manage(e.id)), '[]'::jsonb);
+end;
+$$;
+revoke all on function public.admin_overview() from public;
+grant execute on function public.admin_overview() to authenticated;
+revoke all on function public.can_manage(uuid) from public;
+revoke all on function public.is_staff() from public;
+revoke all on function public.my_access() from public;
+grant execute on function public.can_manage(uuid) to anon, authenticated;
+grant execute on function public.is_staff() to anon, authenticated;
+grant execute on function public.my_access() to authenticated;
 grant execute on function public.judge_session(text) to anon, authenticated;
 grant execute on function public.submit_score(text, text, jsonb, boolean, text) to anon, authenticated;
 grant execute on function public.is_admin() to anon, authenticated;
@@ -335,10 +429,10 @@ values ('logos', 'logos', true, 10485760, array['image/png', 'image/jpeg', 'imag
 on conflict (id) do update set public = true, file_size_limit = excluded.file_size_limit, allowed_mime_types = excluded.allowed_mime_types;
 
 drop policy if exists logos_admin_select on storage.objects;
-create policy logos_admin_select on storage.objects for select to authenticated using (bucket_id = 'logos' and public.is_admin());
+create policy logos_admin_select on storage.objects for select to authenticated using (bucket_id = 'logos' and public.is_staff());
 drop policy if exists logos_admin_insert on storage.objects;
-create policy logos_admin_insert on storage.objects for insert to authenticated with check (bucket_id = 'logos' and public.is_admin());
+create policy logos_admin_insert on storage.objects for insert to authenticated with check (bucket_id = 'logos' and public.is_staff());
 drop policy if exists logos_admin_update on storage.objects;
-create policy logos_admin_update on storage.objects for update to authenticated using (bucket_id = 'logos' and public.is_admin()) with check (bucket_id = 'logos' and public.is_admin());
+create policy logos_admin_update on storage.objects for update to authenticated using (bucket_id = 'logos' and public.is_staff()) with check (bucket_id = 'logos' and public.is_staff());
 drop policy if exists logos_admin_delete on storage.objects;
-create policy logos_admin_delete on storage.objects for delete to authenticated using (bucket_id = 'logos' and public.is_admin());
+create policy logos_admin_delete on storage.objects for delete to authenticated using (bucket_id = 'logos' and public.is_staff());

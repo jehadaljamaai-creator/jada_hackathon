@@ -26,8 +26,8 @@
     pub: null, pubErr: false,          // public_state
     js: null, jsErr: null,             // judge_session
     selTeam: null, drafts: {}, dragging: false, deferred: false,
-    user: null, isAdmin: false, admin: { events: [], current: null, viewId: null, judges: {}, results: {}, requests: {} },
-    adminDraft: null, adminDirty: false, lastReveal: null, loaded: false
+    user: null, isAdmin: false, isSuper: false, myEvents: [], admin: { events: [], current: null, viewId: null, judges: {}, results: {}, requests: {} },
+    adminDraft: null, adminDirty: false, lastReveal: null, loaded: false, eventId: null, dash: { q: '', f: 'all' }
   };
 
   // ---------- helpers ----------
@@ -65,7 +65,8 @@
   const BR = window.JADA_BRAND || { apply() {}, remember() {}, isHex: () => false, adjusted: () => false };
   const safeUrl = (u) => (typeof u === 'string' && /^https:\/\//.test(u) ? u : null);
   function currentBrand() {
-    if (S.route === 'admin' && S.isAdmin && S.adminDraft) return S.adminDraft.branding || {};
+    if (S.route === 'admin' && S.isAdmin && S.adminDraft && (S.adminDraft.id || 'new') === S.eventId) return S.adminDraft.branding || {};
+    if (S.route === 'admin' && !S.eventId) return {};
     const { event: e } = viewed();
     return (e && e.branding) || {};
   }
@@ -74,6 +75,8 @@
     if (!ls.length) return null;
     return el('div', { class: 'partner-strip ' + (cls || '') }, ls.map((u) => el('span', { class: 'partner' }, el('img', { src: u, alt: '', loading: 'lazy', decoding: 'async' }))));
   }
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const isUuid = (x) => UUID.test(x || '');
   const teamsById = (e) => new Map((e && e.teams ? e.teams : []).map((t, i) => [t.id, { ...t, no: teamNo(t, i) }]));
   async function shrinkImage(file, maxSide) {
     if (!/^image\/(png|jpe?g|webp|gif|svg\+xml)$/i.test(file.type)) throw new Error('type');
@@ -114,10 +117,12 @@
   // The event + results shown on live/winners pages and in the header.
   function viewed() {
     if (S.route === 'judge' && S.code) return { event: S.js ? S.js.event : null, results: null };
+    if (S.route === 'admin' && !isUuid(S.eventId)) return { event: null, results: null };
     if (S.isAdmin && S.admin.viewId) {
       const e = S.admin.events.find((x) => x.id === S.admin.viewId);
       if (e) return { event: { ...e, judges: (S.admin.judges[e.id] || []).map((j) => j.name) }, results: S.admin.results[e.id] || null };
     }
+    if (S.isAdmin && S.route === 'admin') return { event: null, results: null };
     return S.pub && S.pub.event ? { event: S.pub.event, results: S.pub.results } : { event: null, results: null };
   }
   function tieNotes(rows) {
@@ -133,7 +138,7 @@
 
   // ---------- loading ----------
   async function loadPublic() {
-    try { S.pub = await API.publicState(); S.pubErr = false; if (!S.code) BR.remember(S.pub && S.pub.event && S.pub.event.branding); } catch { S.pubErr = true; }
+    try { S.pub = await API.publicState(isUuid(S.eventId) ? S.eventId : null); S.pubErr = false; if (!S.code) BR.remember(S.pub && S.pub.event && S.pub.event.branding); } catch { S.pubErr = true; }
   }
   async function loadJudge() {
     if (!S.code) { S.js = null; return; }
@@ -144,9 +149,12 @@
     if (!S.isAdmin) return;
     const a = S.admin;
     try {
-      const [events, current] = await Promise.all([API.listEvents(), API.getCurrent()]);
+      const [events, current, overview] = await Promise.all([API.listEvents(), API.getCurrent(), API.adminOverview ? API.adminOverview().catch(() => null) : null]);
       a.events = events || []; a.current = current;
-      if (!a.viewId || !a.events.some((e) => e.id === a.viewId)) a.viewId = a.current || (a.events[0] && a.events[0].id) || null;
+      if (overview) a.overview = new Map(overview.map((o) => [o.id, o]));
+      // The hackathon in focus: the one being edited, or the one whose public screen is open.
+      const focus = S.route === 'admin' ? (isUuid(S.eventId) ? S.eventId : null) : (isUuid(S.eventId) ? S.eventId : a.current || (a.events[0] && a.events[0].id) || null);
+      a.viewId = focus && a.events.some((e) => e.id === focus) ? focus : null;
       if (a.viewId) {
         const vid = a.viewId;
         const tasks = [API.eventResults(vid).then((r) => { a.results[vid] = r; }),
@@ -158,7 +166,11 @@
   }
   async function refreshAuth() {
     try { S.user = await API.getUser(); } catch { S.user = null; }
-    try { S.isAdmin = S.user ? await API.isAdmin() : false; } catch { S.isAdmin = false; }
+    // isSuper: the main organizer (all programs + dashboard). isAdmin: may manage at least one hackathon.
+    try {
+      const acc = S.user ? (API.myAccess ? await API.myAccess() : { super: await API.isAdmin(), events: [] }) : null;
+      S.isSuper = !!(acc && acc.super); S.myEvents = (acc && acc.events) || []; S.isAdmin = S.isSuper || S.myEvents.length > 0;
+    } catch { S.isAdmin = false; S.isSuper = false; S.myEvents = []; }
   }
 
   let pollT = null, lastSig = '';
@@ -168,7 +180,7 @@
       if (S.route === 'judge' && S.code) await loadJudge();
       else if (S.isAdmin) await loadAdmin(false);
       if (!(S.route === 'judge' && S.code)) await loadPublic();
-      const sig = JSON.stringify([S.pub, S.js && { e: S.js.event, s: S.js.scores }, S.admin.events, S.admin.current, S.admin.results[S.admin.viewId], S.admin.judges[S.admin.viewId]]);
+      const sig = JSON.stringify([S.pub, S.js && { e: S.js.event, s: S.js.scores }, S.admin.events, S.admin.current, S.admin.results[S.admin.viewId], S.admin.judges[S.admin.viewId], S.admin.overview && [...S.admin.overview.values()]]);
       if (sig !== lastSig) { lastSig = sig; render(true); }
     }
     const fast = S.route === 'live' || S.route === 'winners';
@@ -182,22 +194,16 @@
     const { event: e } = viewed();
     if (!API.configured) chip.append(el('span', { text: T('لم تُضبط قاعدة البيانات بعد') }));
     else if (!S.loaded) chip.append(el('span', { text: T('جارٍ التحميل…') }));
+    else if (!e && S.route === 'admin' && S.isAdmin) chip.append(el('span', { text: S.isSuper ? T('لوحة البرامج والهاكاثونات') : T('هاكاثوناتك') }));
     else if (!e) chip.append(el('span', { text: T('لا يوجد هاكاثون نشط') }));
     else {
       chip.append(el('b', { text: e.name }));
       if (e.city) chip.append(el('span', { text: '· ' + e.city }));
       chip.append(el('span', { class: 'pill ' + (e.status || 'draft'), text: STATUS[e.status] || STATUS.draft }));
     }
-    if (S.isAdmin && S.admin.events.length > 1 && S.route !== 'judge') {
-      const sel = el('select', { id: 'viewEvent', 'aria-label': T('عرض هاكاثون') });
-      for (const x of S.admin.events) sel.append(el('option', { value: x.id, text: x.name + (x.id === S.admin.current ? T(' (النشط)') : ''), selected: x.id === S.admin.viewId }));
-      sel.addEventListener('change', async () => {
-        if (S.adminDirty) { S.adminDirty = false; }
-        S.admin.viewId = sel.value; S.adminDraft = null; S.lastReveal = null;
-        await loadAdmin(true); render();
-      });
-      chip.append(el('label', { class: 'view-as' }, T('عرض:'), sel));
-    }
+    const fid = isUuid(S.eventId) ? S.eventId : (S.isAdmin && S.admin.viewId) || null;
+    document.querySelectorAll('.tab[data-route="live"], .tab[data-route="winners"]').forEach((t) => t.setAttribute('href', '#' + t.dataset.route + (fid ? '/' + fid : '')));
+    const at = $('#adminTab'); if (at) at.setAttribute('href', S.route === 'admin' || !fid ? '#admin' : '#admin/' + fid);
     $('#adminTab').hidden = !S.isAdmin;
     // Judges (and anyone on the judge pages) see no navigation to results; organizers keep the tabs.
     const tabs = document.querySelector('.tabs'); if (tabs) tabs.hidden = S.route === 'judge' && !S.isAdmin;
@@ -214,7 +220,7 @@
     const title = (b.title || '').trim();
     if (bn) bn.textContent = title || T('منصة تحكيم جادة ثون');
     document.title = title ? title + ' · ' + T('منصة التحكيم') : T('منصة تحكيم جادة ثون');
-    const nReq = S.isAdmin ? ((S.admin.requests[S.admin.viewId] || []).length) : 0;
+    const nReq = S.isAdmin ? (S.admin.overview ? [...S.admin.overview.values()].reduce((n, o) => n + (Number(o.requests) || 0), 0) : (S.admin.requests[S.admin.viewId] || []).length) : 0;
     $('#adminTab').textContent = nReq ? T('الإدارة (') + nReq + ')' : T('الإدارة');
     document.querySelectorAll('.tab').forEach((t) => {
       if (t.dataset.route === S.route) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current');
@@ -633,7 +639,7 @@
       page.append(el('div', { id: 'allTeams' }, el('h2', { class: 'sec-h', text: T('ترتيب جميع الفرق') }), list));
     }
 
-    if (S.isAdmin && R) {
+    if (S.isAdmin && R && S.admin.events.some((x) => x.id === e.id)) {
       const rows = R.rows || [];
       const notes = tieNotes(rows);
       const fullTie = rows.slice(0, N).filter((r) => (notes[r.id] || '').startsWith(T('تعادل تام'))).map((r) => r.name);
@@ -694,10 +700,23 @@
       }
       forgot.disabled = false;
     } }, T('نسيت كلمة المرور؟'));
+    const magic = el('button', { class: 'btn ghost small', type: 'button', id: 'magicBtn', onclick: async () => {
+      err.hidden = true; info.hidden = true;
+      const em = email.value.trim();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) { err.textContent = T('اكتب بريدك الإلكتروني أولاً.'); err.hidden = false; email.focus(); return; }
+      magic.disabled = true;
+      try {
+        await API.magicLink(em, siteBase());
+        info.textContent = T('أرسلنا رابط دخول إلى ') + em + T('. افتحه من هذا الجهاز لتدخل مباشرة، وتحقق من مجلد الرسائل غير المرغوبة.');
+        info.hidden = false;
+      } catch (e2) { err.textContent = /rate|seconds|limit/i.test(errCode(e2)) ? T('طلبت رابطاً قبل قليل؛ انتظر دقيقة ثم حاول مرة أخرى.') : T('تعذّر إرسال الرابط: ') + errCode(e2); err.hidden = false; }
+      magic.disabled = false;
+    } }, T('أرسل لي رابط الدخول'));
     const form = el('form', { class: 'card login' },
       el('label', { class: 'f' }, T('البريد الإلكتروني'), email),
       el('label', { class: 'f' }, T('كلمة المرور'), pass), err, info,
-      el('div', { class: 'row', style: 'justify-content:space-between' }, btn, forgot));
+      el('div', { class: 'row', style: 'justify-content:space-between' }, btn, el('div', { class: 'row', style: 'gap:4px' }, magic, forgot)),
+      el('p', { class: 'small muted', style: 'margin:0', text: T('مسؤولو الهاكاثونات: أول مرة؟ اكتب بريدك واضغط «أرسل لي رابط الدخول».') }));
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault(); err.hidden = true; btn.disabled = true;
       try {
@@ -737,7 +756,7 @@
     page.append(form);
   }
   function blankEvent() {
-    return { id: null, name: '', city: '', event_date: new Date().toISOString().slice(0, 10), scale: 5, status: 'draft', live_visible: true, winners_count: 3, criteria: DEFAULT_CRITERIA.map((c) => ({ ...c })), teams: [], judges: [], branding: {} };
+    return { id: null, name: '', city: '', event_date: new Date().toISOString().slice(0, 10), scale: 5, status: 'draft', live_visible: true, winners_count: 3, criteria: DEFAULT_CRITERIA.map((c) => ({ ...c })), teams: [], judges: [], branding: {}, program: '', active: true };
   }
   function brandCard(d, mark) {
     const b = d.branding;
@@ -832,6 +851,120 @@
         palRow, warn,
         el('div', { class: 'row' }, BR.isHex(b.primary) ? el('button', { class: 'btn ghost small', type: 'button', onclick: () => { b.primary = ''; b.secondary = ''; mark(); render(); } }, T('العودة للألوان الافتراضية')) : null)));
   }
+  function dupEvent(src) {
+    const d = blankEvent();
+    Object.assign(d, JSON.parse(JSON.stringify({ program: src.program || '', city: src.city || '', scale: src.scale, winners_count: src.winners_count, criteria: src.criteria, branding: src.branding || {} })));
+    d.name = (src.name || '') + T(' (نسخة)');
+    return d;
+  }
+  function renderDashboard(page) {
+    const a = S.admin, ov = a.overview || new Map(), q = (S.dash.q || '').trim().toLowerCase(), f = S.dash.f;
+    const evs = a.events;
+    const sum = (k) => evs.reduce((n, x) => n + (Number((ov.get(x.id) || {})[k]) || 0), 0);
+    const programs = new Set(evs.map((x) => (x.program || '').trim()).filter(Boolean));
+    page.append(el('div', { class: 'page-head' },
+      el('div', {}, el('h1', { text: T('لوحة البرامج والهاكاثونات') }), el('p', { class: 'lead', text: T('كل البرامج والهاكاثونات في مكان واحد. لكل هاكاثون محكّموه وروابطه وشاشاته، ويمكن تشغيل أكثر من هاكاثون في الوقت نفسه.') })),
+      el('div', { class: 'row' },
+        el('a', { class: 'btn primary', href: '#admin/new', id: 'newEventBtn' }, T('+ هاكاثون جديد')),
+        el('button', { class: 'btn ghost', type: 'button', onclick: async () => { await API.signOut(); S.adminDraft = null; S.adminDirty = false; await refreshAuth(); render(); } }, T('خروج')))));
+    page.append(el('div', { class: 'stats' },
+      stat(T('البرامج'), String(programs.size)),
+      stat(T('الهاكاثونات'), String(evs.length)),
+      stat(T('التقييم مفتوح الآن'), String(evs.filter((x) => x.status === 'open').length)),
+      stat(T('طلبات تعديل معلّقة'), String(sum('requests')))));
+    const withReq = evs.filter((x) => Number((ov.get(x.id) || {}).requests) > 0);
+    if (withReq.length) page.append(el('div', { class: 'notice warn' }, el('p', {}, T('طلبات تعديل بانتظار موافقتك في: '),
+      ...withReq.flatMap((x, i) => [i ? '، ' : '', el('a', { href: '#admin/' + x.id, text: x.name + ' (' + ov.get(x.id).requests + ')' })]))));
+    if (!evs.length) {
+      page.append(el('div', { class: 'card empty' }, el('h2', { text: T('لا توجد هاكاثونات بعد') }), el('p', { text: T('ابدأ بإنشاء أول هاكاثون، ثم أضف معاييره وفرقه ومحكّميه.') }), el('a', { class: 'btn primary', href: '#admin/new' }, T('+ هاكاثون جديد'))));
+      return;
+    }
+    const search = el('input', { type: 'search', id: 'dashSearch', placeholder: T('ابحث باسم الهاكاثون أو البرنامج أو المدينة'), 'aria-label': T('بحث') }); search.value = S.dash.q || '';
+    search.addEventListener('input', () => { S.dash.q = search.value; render(); });
+    const FILTERS = [['all', T('الكل')], ['open', T('التقييم مفتوح')], ['draft', T('مسودة')], ['closed', T('مغلق')], ['hidden', T('غير منشور')]];
+    const seg = el('div', { class: 'seg', role: 'group', 'aria-label': T('تصفية') }, FILTERS.map(([k, label]) => el('button', { type: 'button', 'aria-pressed': String(f === k), onclick: () => { S.dash.f = k; render(); } }, label)));
+    page.append(el('div', { class: 'dash-tools' }, search, seg));
+    const list = evs.filter((x) => (f === 'all' || (f === 'hidden' ? x.active === false : x.status === f)) &&
+      (!q || [x.name, x.program, x.city].some((v) => String(v || '').toLowerCase().includes(q))));
+    if (!list.length) { page.append(el('p', { class: 'muted', text: T('لا توجد نتائج مطابقة.') })); return; }
+    const groups = new Map();
+    for (const x of list) { const k = (x.program || '').trim(); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); }
+    const keys = [...groups.keys()].sort((x, y) => (x ? 0 : 1) - (y ? 0 : 1) || x.localeCompare(y, 'ar'));
+    for (const k of keys) {
+      const grid = el('div', { class: 'ev-grid' });
+      for (const x of groups.get(k)) grid.append(eventCard(x, ov.get(x.id) || {}));
+      page.append(el('section', { class: 'prog-group' }, el('h2', { class: 'sec-h' }, k || T('بدون برنامج'), el('span', { class: 'muted small tnum', text: ' · ' + groups.get(k).length })), grid));
+    }
+  }
+  function renderMyEvents(page) {
+    const a = S.admin, ov = a.overview || new Map();
+    page.append(el('div', { class: 'page-head' },
+      el('div', {}, el('h1', { text: T('هاكاثوناتك') }), el('p', { class: 'lead', text: T('هذه الهاكاثونات التي مُنحت صلاحية إدارتها.') })),
+      el('button', { class: 'btn ghost', type: 'button', onclick: async () => { await API.signOut(); S.adminDraft = null; S.adminDirty = false; await refreshAuth(); render(); } }, T('خروج'))));
+    if (!a.events.length) { page.append(el('div', { class: 'card empty' }, el('h2', { text: S.loaded ? T('لا توجد هاكاثونات مسندة إليك') : T('جارٍ التحميل…') }))); return; }
+    const grid = el('div', { class: 'ev-grid' });
+    for (const x of a.events) grid.append(eventCard(x, ov.get(x.id) || {}));
+    page.append(grid);
+  }
+  function eventAdminsCard(eventId) {
+    const box = el('div', { class: 'card', id: 'eventAdmins' });
+    const list = el('div', { class: 'list-edit' }, el('p', { class: 'small muted', style: 'margin:0', text: T('جارٍ التحميل…') }));
+    const inp = el('input', { type: 'email', id: 'eventAdminEmail', placeholder: 'name@example.com', dir: 'ltr', autocomplete: 'off', 'aria-label': T('بريد المسؤول') });
+    const load = async () => {
+      let rows = [];
+      try { rows = await API.listEventAdmins(eventId); } catch (err) { list.replaceChildren(el('p', { class: 'err', text: T('تعذّر التحميل: ') + errCode(err) })); return; }
+      list.replaceChildren();
+      if (!rows.length) list.append(el('p', { class: 'small muted', style: 'margin:0', text: T('لا يوجد مسؤولون لهذا الهاكاثون؛ تديره أنت فقط.') }));
+      for (const r of rows) list.append(el('div', { class: 'le-row admin-row' },
+        el('span', { class: 'idx', 'aria-hidden': 'true', text: '👤' }), el('span', { dir: 'ltr', class: 'ea-email', text: r.email }),
+        el('button', { class: 'icon-btn', type: 'button', 'aria-label': T('إزالة الصلاحية عن ') + r.email, onclick: async () => {
+          try { await API.removeEventAdmin(eventId, r.email); toast(T('أُزيلت الصلاحية')); load(); } catch (err) { toast(T('تعذّر التحديث: ') + errCode(err)); }
+        } }, '✕')));
+    };
+    const add = async () => {
+      const em = inp.value.trim().toLowerCase();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) { toast(T('اكتب بريداً إلكترونياً صحيحاً')); inp.focus(); return; }
+      try { await API.addEventAdmin(eventId, em); inp.value = ''; toast(T('أُضيف المسؤول')); load(); }
+      catch (err) { toast(/duplicate|unique/i.test(errCode(err)) ? T('هذا البريد مضاف من قبل') : T('تعذّر الإضافة: ') + errCode(err)); }
+    };
+    inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); add(); } });
+    box.append(
+      el('div', { class: 'sec-title' }, el('h2', { text: T('مسؤولو هذا الهاكاثون') }), el('span', { class: 'small muted', text: T('يديرون هذا الهاكاثون فقط') })),
+      list,
+      el('div', { class: 'ea-form' }, inp, el('button', { class: 'btn', type: 'button', id: 'addEventAdmin', onclick: add }, T('+ إضافة مسؤول'))),
+      el('p', { class: 'small muted', style: 'margin:12px 0 0', text: T('يدخل المسؤول من صفحة الإدارة ببريده عبر «أرسل لي رابط الدخول»، فيرى هذا الهاكاثون وحده ولا يصل إلى لوحة البرامج أو الهاكاثونات الأخرى. الإضافة لا تُغيّر أي إعداد آخر، ولا تُحفظ مع زر الحفظ لأنها تُطبَّق فوراً.') }));
+    load();
+    return box;
+  }
+  function eventCard(x, o) {
+    const b = x.branding || {}, teams = Number(o.teams) || (x.teams || []).length, judges = Number(o.judges) || 0;
+    const expected = teams * judges, got = Number(o.scores) || 0, pct = expected ? Math.min(100, got / expected * 100) : 0;
+    const dirty = S.adminDirty && S.adminDraft && S.adminDraft.id === x.id;
+    const logo = safeUrl(b.logo);
+    const card = el('article', { class: 'ev-card', style: BR.isHex(b.primary) ? '--ev:' + b.primary : null },
+      el('div', { class: 'ev-band', 'aria-hidden': 'true' }),
+      el('div', { class: 'ev-top' },
+        logo ? el('span', { class: 'ev-logo' }, el('img', { src: logo, alt: '' })) : el('span', { class: 'ev-logo ph', text: (x.name || '؟').trim().charAt(0) }),
+        el('div', { class: 'ev-title' }, el('a', { href: '#admin/' + x.id }, el('b', { text: x.name })), el('span', { class: 'small muted', text: [x.city, fmtDate(x.event_date)].filter(Boolean).join(' · ') }))),
+      el('div', { class: 'ev-pills' },
+        el('span', { class: 'pill ' + (x.status || 'draft'), text: STATUS[x.status] || STATUS.draft }),
+        el('span', { class: 'pill ' + (x.active === false ? '' : 'pub'), text: x.active === false ? T('غير منشور') : T('منشور') }),
+        x.id === S.admin.current ? el('span', { class: 'pill', text: '★ ' + T('الافتراضي') }) : null,
+        Number(o.requests) ? el('span', { class: 'pill req', text: T('طلبات تعديل: ') + o.requests }) : null,
+        dirty ? el('span', { class: 'pill req', text: T('تعديلات غير محفوظة') }) : null),
+      el('div', { class: 'ev-metrics' },
+        el('span', {}, el('b', { class: 'tnum', text: String(teams) }), ' ', T('فريق')),
+        el('span', {}, el('b', { class: 'tnum', text: String(judges) }), ' ', T('محكّم')),
+        el('span', {}, el('b', { class: 'tnum', text: got + '/' + expected }), ' ', T('تقييمات'))),
+      el('div', { class: 'bar', role: 'progressbar', 'aria-label': T('نسبة اكتمال التقييم'), 'aria-valuenow': String(Math.round(pct)), 'aria-valuemin': '0', 'aria-valuemax': '100' }, el('i', { style: 'width:' + pct + '%' })),
+      el('div', { class: 'ev-actions' },
+        el('a', { class: 'btn primary small', href: '#admin/' + x.id }, T('إدارة')),
+        el('a', { class: 'btn small', href: '#live/' + x.id }, T('النتائج')),
+        el('a', { class: 'btn small', href: '#winners/' + x.id }, T('الفائزون')),
+        el('button', { class: 'btn ghost small', type: 'button', title: T('نسخ رابطي النتائج والفائزين'), onclick: () => copyText(T('النتائج المباشرة') + ': ' + siteBase() + '#live/' + x.id + '\n' + T('الفائزون') + ': ' + siteBase() + '#winners/' + x.id) }, T('نسخ الروابط')),
+        S.isSuper ? el('button', { class: 'btn ghost small', type: 'button', onclick: () => { S.dupFrom = x; S.adminDraft = null; location.hash = 'admin/new'; } }, T('نسخ الإعدادات لهاكاثون جديد')) : null));
+    return card;
+  }
   function draftFrom(e) {
     const d = JSON.parse(JSON.stringify(e));
     d.judges = (S.admin.judges[e.id] || []).map((j) => ({ id: j.id, name: j.name, code: j.code, photo: j.photo || null }));
@@ -849,21 +982,35 @@
     if (!S.user) return renderLogin(page);
     if (!S.isAdmin) {
       page.append(el('div', { class: 'card empty' }, el('h2', { text: T('حسابك ليس ضمن المنظّمين') }),
-        el('p', { text: T('سجّلت الدخول بالبريد ') + (S.user.email || '') + T('. أضفه إلى جدول المنظّمين (admins) في Supabase كما في دليل الإعداد.') }),
+        el('p', { text: T('سجّلت الدخول بالبريد ') + (S.user.email || '') + T('. اطلب من المنظّم الرئيسي إضافة بريدك مسؤولاً عن الهاكاثون الخاص بك.') }),
         el('button', { class: 'btn', type: 'button', onclick: async () => { await API.signOut(); await refreshAuth(); render(); } }, T('تسجيل الخروج'))));
       return;
     }
     const a = S.admin;
-    const e = a.events.find((x) => x.id === a.viewId) || null;
-    if (!S.adminDraft) S.adminDraft = e ? draftFrom(e) : blankEvent();
+    if (!S.eventId) {
+      if (S.isSuper) return renderDashboard(page);
+      if (a.events.length === 1) { location.replace('#admin/' + a.events[0].id); return; }
+      return renderMyEvents(page);
+    }
+    if (S.eventId === 'new' && !S.isSuper) {
+      page.append(el('div', { class: 'card empty' }, el('h2', { text: T('إنشاء الهاكاثونات للمنظّم الرئيسي فقط') }), el('a', { class: 'btn', href: '#admin' }, T('→ هاكاثوناتك'))));
+      return;
+    }
+    const e = isUuid(S.eventId) ? a.events.find((x) => x.id === S.eventId) || null : null;
+    if (isUuid(S.eventId) && !e) {
+      page.append(el('div', { class: 'card empty' }, el('h2', { text: S.loaded ? T('لم يُعثر على هذا الهاكاثون أو ليست لديك صلاحية إدارته') : T('جارٍ التحميل…') }), el('a', { class: 'btn', href: '#admin' }, S.isSuper ? T('→ كل البرامج') : T('→ هاكاثوناتك'))));
+      return;
+    }
+    if (!S.adminDraft || (S.adminDraft.id || 'new') !== S.eventId) { S.adminDraft = e ? draftFrom(e) : (S.dupFrom ? dupEvent(S.dupFrom) : blankEvent()); S.adminDirty = !e; S.dupFrom = null; }
     const d = S.adminDraft;
     if (!d.branding || typeof d.branding !== 'object') d.branding = {};
     const mark = () => { S.adminDirty = true; updateSaveBar(); };
 
     page.append(el('div', { class: 'page-head' },
-      el('div', {}, el('h1', { text: T('إدارة الهاكاثون') }), el('p', { class: 'lead', text: T('أنشئ هاكاثوناً جديداً لكل فعالية، وحدّد المعايير والأوزان والمشاريع والمحكّمين، ثم افتح باب التقييم.') })),
+      el('div', {}, (S.isSuper || a.events.length > 1) ? el('a', { class: 'back-link', href: '#admin' }, S.isSuper ? T('→ كل البرامج') : T('→ هاكاثوناتك')) : el('span', { class: 'back-link', text: T('صلاحيتك: إدارة هذا الهاكاثون') }), el('h1', { text: d.id ? d.name || T('إدارة الهاكاثون') : T('هاكاثون جديد') }), el('p', { class: 'lead', text: T('حدّد المعايير والأوزان والمشاريع والمحكّمين وهوية البرنامج، ثم افتح باب التقييم.') })),
       el('div', { class: 'row' },
-        el('button', { class: 'btn', type: 'button', onclick: () => { S.adminDraft = blankEvent(); S.adminDirty = true; render(); } }, T('+ هاكاثون جديد')),
+        d.id ? el('a', { class: 'btn', href: '#live/' + d.id }, T('شاشة النتائج')) : null,
+        d.id ? el('a', { class: 'btn', href: '#winners/' + d.id }, T('شاشة الفائزين')) : null,
         el('button', { class: 'btn ghost', type: 'button', onclick: async () => { await API.signOut(); S.adminDraft = null; S.adminDirty = false; await refreshAuth(); render(); } }, T('خروج')))));
 
     const reqs = (e && a.requests[e.id]) || [];
@@ -893,6 +1040,10 @@
 
     // Basic info
     const fName = el('input', { type: 'text', id: 'evName', placeholder: T('مثال: جادة ثون مكة المكرمة') }); fName.value = d.name;
+    const progs = [...new Set(a.events.map((x) => (x.program || '').trim()).filter(Boolean))];
+    const fProg = el('input', { type: 'text', id: 'evProgram', list: 'programList', placeholder: T('مثال: جادة ثون، برنامج الريادة…') }); fProg.value = d.program || '';
+    fProg.addEventListener('input', () => { d.program = fProg.value; mark(); });
+    const progList = el('datalist', { id: 'programList' }, progs.map((p) => el('option', { value: p })));
     fName.addEventListener('input', () => { d.name = fName.value; mark(); });
     const fCity = el('input', { type: 'text', id: 'evCity', placeholder: T('المدينة أو الفرع') }); fCity.value = d.city || '';
     fCity.addEventListener('input', () => { d.city = fCity.value; mark(); });
@@ -904,6 +1055,7 @@
       el('div', { class: 'sec-title' }, el('h2', { text: d.id ? T('بيانات الهاكاثون') : T('هاكاثون جديد') })),
       el('div', { class: 'fields' },
         el('label', { class: 'f', style: 'grid-column:1/-1' }, T('اسم الهاكاثون'), fName),
+        el('label', { class: 'f', style: 'grid-column:1/-1' }, T('البرنامج (لتجميع الهاكاثونات في اللوحة)'), fProg, progList),
         el('label', { class: 'f' }, T('المدينة'), fCity),
         el('label', { class: 'f' }, T('التاريخ'), fDate),
         el('label', { class: 'f' }, T('مقياس التقييم'), fScale))));
@@ -1083,6 +1235,9 @@
     jCard.append(el('p', { class: 'small muted', style: 'margin:12px 0 0', text: T('لكل محكّم رابط خاص باسمه؛ أرسله له ليقيّم مباشرة دون تسجيل دخول. أضف صورته بالضغط على الدائرة بجانب اسمه لتظهر في صفحة الترحيب به. تصحيح اسم المحكّم يبقي رابطه وتقييماته، وحذفه يلغي رابطه مع بقاء تقييماته محسوبة.') }));
     right.append(jCard);
 
+    // Per-hackathon admins (managed by the main organizer only)
+    if (S.isSuper && d.id) right.append(eventAdminsCard(d.id));
+
     // Status
     const stSel = el('select', { id: 'evStatus' }, ...Object.entries(STATUS).map(([k, v]) => el('option', { value: k, text: v, selected: d.status === k })));
     stSel.addEventListener('change', () => { d.status = stSel.value; mark(); });
@@ -1090,10 +1245,13 @@
     wcSel.addEventListener('change', () => { d.winners_count = Number(wcSel.value); mark(); });
     const lv = el('input', { type: 'checkbox', id: 'liveVisible' }); lv.checked = d.live_visible !== false;
     lv.addEventListener('change', () => { d.live_visible = lv.checked; mark(); });
+    const av = el('input', { type: 'checkbox', id: 'evActive' }); av.checked = d.active !== false;
+    av.addEventListener('change', () => { d.active = av.checked; mark(); });
     right.append(el('div', { class: 'card', style: 'display:flex;flex-direction:column;gap:12px' },
       el('div', { class: 'sec-title' }, el('h2', { text: T('حالة التقييم والعرض') })),
       el('label', { class: 'f' }, T('حالة التقييم'), stSel),
       el('label', { class: 'f' }, T('عدد الفائزين'), wcSel),
+      el('label', { class: 'switch' }, av, T('منشور: شاشتا النتائج والفائزين متاحتان عبر روابطهما')),
       el('label', { class: 'switch' }, lv, T('إظهار الترتيب للجمهور في صفحة النتائج المباشرة'))));
 
     // Save bar
@@ -1101,7 +1259,7 @@
     const discard = el('button', { class: 'btn ghost', type: 'button', id: 'discardEvent', onclick: () => { S.adminDraft = null; S.adminDirty = false; render(); } }, T('تجاهل التعديلات'));
     page.append(el('div', { class: 'card row', id: 'saveBar', style: 'justify-content:space-between' }, note,
       el('div', { class: 'row' }, discard,
-        d.id && a.current !== d.id ? el('button', { class: 'btn', type: 'button', onclick: () => setCurrent(d.id) }, T('جعله الهاكاثون النشط')) : null,
+        S.isSuper && d.id && a.current !== d.id ? el('button', { class: 'btn', type: 'button', onclick: () => setCurrent(d.id) }, T('جعله الافتراضي للروابط العامة')) : null,
         el('button', { class: 'btn primary', type: 'button', id: 'saveEvent', onclick: () => saveEvent(d) }, d.id ? T('حفظ التعديلات') : T('إنشاء الهاكاثون')))));
     function updateSaveBar() {
       note.textContent = S.adminDirty ? T('لديك تعديلات غير محفوظة') : (d.id ? T('كل التعديلات محفوظة') : '');
@@ -1109,23 +1267,16 @@
     }
     updateSaveBar();
 
-    // Events + export
-    const evl = el('div', { class: 'events-list' });
-    for (const x of a.events) {
-      evl.append(el('button', { class: 'ev-item', type: 'button', 'aria-pressed': String(x.id === a.viewId), onclick: async () => { a.viewId = x.id; S.adminDraft = null; S.adminDirty = false; await loadAdmin(true); render(); } },
-        el('span', {}, el('b', { text: x.name }), ' ', el('small', { text: [x.city, fmtDate(x.event_date)].filter(Boolean).join(' · ') })),
-        el('span', { class: 'pill ' + (x.status || 'draft'), text: x.id === a.current ? T('النشط') : (STATUS[x.status] || '') })));
-    }
-    if (!a.events.length) evl.append(el('p', { class: 'muted', style: 'margin:0', text: T('لا توجد هاكاثونات بعد.') }));
+    // Export + links
     const ex = el('div', { class: 'card', style: 'display:flex;flex-direction:column;gap:12px' }, el('div', { class: 'sec-title' }, el('h2', { text: T('التصدير والروابط') })));
     if (e && d.id) ex.append(el('div', { class: 'row' },
       el('button', { class: 'btn', type: 'button', onclick: () => exportCsv(e, 'ranking') }, T('تنزيل الترتيب (CSV)')),
       el('button', { class: 'btn', type: 'button', onclick: () => exportCsv(e, 'raw') }, T('تنزيل كل التقييمات (CSV)'))));
     ex.append(el('div', { class: 'link-box' },
-      el('span', { text: T('شاشة القاعة (النتائج المباشرة):') }), el('code', { text: siteBase() + '#live' }),
-      el('span', { text: T('شاشة إعلان الفائزين:') }), el('code', { text: siteBase() + '#winners' }),
-      el('span', { class: 'muted', text: T('روابط المحكّمين في قسم لجنة التحكيم أعلاه. الصفحات العامة تعرض الهاكاثون النشط دائماً.') })));
-    page.append(el('div', { class: 'admin-grid' }, el('div', { class: 'card' }, el('div', { class: 'sec-title' }, el('h2', { text: T('كل الهاكاثونات') })), evl), ex));
+      el('span', { text: T('شاشة القاعة (النتائج المباشرة):') }), el('code', { text: d.id ? siteBase() + '#live/' + d.id : T('تظهر بعد الحفظ') }),
+      el('span', { text: T('شاشة إعلان الفائزين:') }), el('code', { text: d.id ? siteBase() + '#winners/' + d.id : T('تظهر بعد الحفظ') }),
+      el('span', { class: 'muted', text: T('لكل هاكاثون روابطه الخاصة، فيمكن تشغيل أكثر من هاكاثون في الوقت نفسه. روابط المحكّمين في قسم لجنة التحكيم أعلاه.') })));
+    page.append(ex);
   }
 
   function cleanBrand(b) {
@@ -1148,7 +1299,7 @@
     const row = {
       name: d.name.trim(), city: (d.city || '').trim(), event_date: d.event_date || null, scale: Number(d.scale) || 5,
       status: d.status, live_visible: d.live_visible !== false, winners_count: winnersOf(d),
-      branding: cleanBrand(d.branding),
+      branding: cleanBrand(d.branding), program: (d.program || '').trim().slice(0, 80), active: d.active !== false,
       criteria: d.criteria.map((c) => ({ key: c.key, label: c.label.trim(), desc: (c.desc || '').trim(), weight: Number(c.weight) || 0 })),
       teams: d.teams.filter((t) => t.name.trim()).map((t, i) => ({ id: t.id, name: t.name.trim(), number: (t.number === '' || t.number == null) ? i + 1 : Number(t.number), logo: t.logo || null }))
     };
@@ -1161,6 +1312,7 @@
       await API.syncJudges(id, judges, removed);
       if (!d.id && !S.admin.current) await API.setCurrent(id);
       S.admin.viewId = id; S.adminDraft = null; S.adminDirty = false;
+      if (!d.id) { S.eventId = id; try { history.replaceState(null, '', '#admin/' + id); } catch {} }
       await loadAdmin(true); await loadPublic();
       toast(d.id ? T('حُفظت التعديلات') : T('أُنشئ الهاكاثون'));
       render();
@@ -1178,7 +1330,7 @@
     catch (err) { toast(T('تعذّر التحديث: ') + errCode(err)); }
   }
   async function setCurrent(id) {
-    try { await API.setCurrent(id); await loadAdmin(false); await loadPublic(); toast(T('أصبح الهاكاثون النشط للجميع')); render(); }
+    try { await API.setCurrent(id); await loadAdmin(false); await loadPublic(); toast(T('أصبح الافتراضي للروابط العامة')); render(); }
     catch (err) { toast(T('تعذّر التحديث: ') + errCode(err)); }
   }
   async function exportCsv(e, kind) {
@@ -1239,8 +1391,12 @@
     const jm = /^j-([0-9a-f]{32})$/i.exec(h);
     const prevCode = S.code;
     S.code = jm ? jm[1].toLowerCase() : null;
-    S.route = jm ? 'judge' : /access_token=|error_code=|type=recovery/.test(h) ? 'admin' : (['judge', 'live', 'winners', 'admin'].includes(h) ? h : 'judge');
+    const pm = /^(live|winners|admin)\/([0-9a-f-]{36}|new)$/i.exec(h);
+    const prevKey = S.route + '/' + S.eventId;
+    S.route = jm ? 'judge' : /access_token=|error_code=|type=recovery/.test(h) ? 'admin' : pm ? pm[1] : (['judge', 'live', 'winners', 'admin'].includes(h) ? h : 'judge');
+    S.eventId = pm && !(pm[2] === 'new' && pm[1] !== 'admin') ? pm[2].toLowerCase() : null;
     if (S.code !== prevCode) { S.js = null; S.jsErr = null; S.selTeam = null; }
+    if (prevKey !== S.route + '/' + S.eventId) { lastPositions = new Map(); if (S.route !== 'admin') S.pub = null; if (S.isAdmin && S.loaded) await loadAdmin(true); }
     S.lastReveal = null;
     render();
     window.scrollTo(0, 0);
