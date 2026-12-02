@@ -77,15 +77,44 @@ create table if not exists public.admins (
 
 -- ---------- الصلاحيات ----------
 
+-- Only a confirmed email counts, so an account opened with someone else's address grants nothing.
+create or replace function public.my_email()
+returns text language sql stable security definer set search_path = public, auth as $$
+  select coalesce((select lower(u.email) from auth.users u where u.id = auth.uid() and u.email_confirmed_at is not null), '')
+$$;
+
+alter table public.admins add column if not exists created_at timestamptz not null default now();
+
 create or replace function public.is_admin()
 returns boolean
 language sql stable security definer set search_path = public
 as $$
-  select exists (
-    select 1 from public.admins
-    where lower(email) = lower(coalesce(auth.jwt() ->> 'email', ''))
-  );
+  select public.my_email() <> '' and exists (select 1 from public.admins where lower(email) = public.my_email());
 $$;
+
+-- Main organizers manage each other. Nobody can remove themselves, so there is always at least one.
+create or replace function public.add_super_admin(p_email text)
+returns void language plpgsql security definer set search_path = public as $$
+declare e text := lower(trim(coalesce(p_email, '')));
+begin
+  if not public.is_admin() then raise exception 'not allowed'; end if;
+  if e !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then raise exception 'invalid email'; end if;
+  if exists (select 1 from public.admins where lower(email) = e) then raise exception 'duplicate'; end if;
+  insert into public.admins(email) values (e);
+end $$;
+
+create or replace function public.remove_super_admin(p_email text)
+returns void language plpgsql security definer set search_path = public as $$
+declare e text := lower(trim(coalesce(p_email, '')));
+begin
+  if not public.is_admin() then raise exception 'not allowed'; end if;
+  if e = public.my_email() then raise exception 'cannot remove yourself'; end if;
+  delete from public.admins where lower(email) = e;
+end $$;
+revoke all on function public.add_super_admin(text) from public, anon;
+revoke all on function public.remove_super_admin(text) from public, anon;
+grant execute on function public.add_super_admin(text) to authenticated;
+grant execute on function public.remove_super_admin(text) to authenticated;
 
 -- Access for team members, granted by the main organizer:
 --   role 'admin'  = secondary admin (manages), role 'viewer' = view only
@@ -107,12 +136,6 @@ create table if not exists public.program_access (
   created_at timestamptz not null default now(),
   primary key (program, email)
 );
-
--- Only a confirmed email counts, so an account opened with someone else's address grants nothing.
-create or replace function public.my_email()
-returns text language sql stable security definer set search_path = public, auth as $$
-  select coalesce((select lower(u.email) from auth.users u where u.id = auth.uid() and u.email_confirmed_at is not null), '')
-$$;
 
 -- 'super' | 'admin' | 'viewer' | null — the strongest grant wins
 create or replace function public.access_role(p_event_id uuid)
