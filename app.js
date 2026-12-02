@@ -944,7 +944,7 @@
     const add = async () => {
       const em = inp.value.trim().toLowerCase();
       if (!EMAIL_RE.test(em)) { toast(T('اكتب بريداً إلكترونياً صحيحاً')); inp.focus(); return; }
-      try { await API.addEventAdmin(eventId, em, role.value); inp.value = ''; toast(T('مُنحت الصلاحية')); load(); }
+      try { await API.addEventAdmin(eventId, em, role.value); inp.value = ''; load(); await grantAndInvite(em); }
       catch (err) { toast(/duplicate|unique/i.test(errCode(err)) ? T('هذا البريد مضاف من قبل') : T('تعذّر الإضافة: ') + errCode(err)); }
     };
     inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); add(); } });
@@ -952,16 +952,29 @@
       el('div', { class: 'sec-title' }, el('h2', { text: T('صلاحيات هذا الهاكاثون') }), el('a', { class: 'small', href: '#admin/access' }, T('كل الصلاحيات ←'))),
       list,
       el('div', { class: 'ea-form' }, inp, role, el('button', { class: 'btn', type: 'button', id: 'addEventAdmin', onclick: add }, T('+ منح'))),
-      el('p', { class: 'small muted', style: 'margin:12px 0 0', text: T('أدمن ثانوي: يدير هذا الهاكاثون. مطّلع: يرى بياناته ونتائجه دون تعديل. يدخل صاحب الصلاحية من صفحة الإدارة ببريده عبر «أرسل لي رابط الدخول». تُطبَّق فوراً دون الحاجة إلى زر الحفظ.') }));
+      el('p', { class: 'small muted', style: 'margin:12px 0 0', text: T('أدمن ثانوي: يدير هذا الهاكاثون. مطّلع: يرى بياناته ونتائجه دون تعديل. يصل صاحب الصلاحية رابط دعوة على بريده فيدخل بضغطة واحدة، ويمكن إعادة إرساله من زر ✉. تُطبَّق فوراً دون الحاجة إلى زر الحفظ.') }));
     load();
     return box;
   }
-  // One permission line: email, role (editable when allowed), scope note, remove
+  // Email the person a sign-in link so they can join with one click; returns the message to show
+  async function sendInvite(mail) {
+    try { await API.invite(mail, siteBase() + '#admin'); return { ok: true, msg: T('أُرسل رابط الدعوة إلى ') + mail }; }
+    catch (err) {
+      const c = errCode(err);
+      return { ok: false, msg: /rate|seconds|limit/i.test(c) ? T('تعذّر إرسال الدعوة الآن لتجاوز حد الرسائل؛ أعد الإرسال بعد قليل من زر ✉ بجانب البريد.')
+        : /signups? not allowed/i.test(c) ? T('تعذّر إرسال الدعوة: إنشاء الحسابات الجديدة مقفل في إعدادات Supabase.') : T('تعذّر إرسال الدعوة: ') + c };
+    }
+  }
+  const grantAndInvite = async (mail) => { const r = await sendInvite(mail); toast(T('مُنحت الصلاحية') + ' — ' + r.msg); };
+  // One permission line: email, role (editable when allowed), scope note, invite, remove
   function grantRow(email, role, note, onRole, onRemove, reload) {
     return el('div', { class: 'grant-row' },
       el('span', { class: 'g-who' }, el('span', { dir: 'ltr', class: 'ea-email', text: email }), note ? el('span', { class: 'small muted', text: note }) : null),
       onRole ? roleSelect(role, async (v) => { try { await onRole(v); toast(T('حُدّثت الصلاحية')); reload(); } catch (err) { toast(T('تعذّر التحديث: ') + errCode(err)); } })
         : el('span', { class: 'pill ' + role, text: T(ROLE_LABEL[role] || role) }),
+      el('button', { class: 'btn ghost small g-invite', type: 'button', title: T('إعادة إرسال رابط الدعوة'), 'aria-label': T('إعادة إرسال رابط الدعوة إلى ') + email, onclick: async (ev) => {
+        const b = ev.currentTarget; b.disabled = true; toast((await sendInvite(email)).msg); setTimeout(() => { b.disabled = false; }, 4000);
+      } }, '✉ ' + T('دعوة')),
       onRemove ? el('button', { class: 'icon-btn', type: 'button', 'aria-label': T('إزالة الصلاحية عن ') + email, onclick: async () => {
         try { await onRemove(); toast(T('أُزيلت الصلاحية')); reload(); } catch (err) { toast(T('تعذّر التحديث: ') + errCode(err)); }
       } }, '✕') : el('span'));
@@ -987,7 +1000,7 @@
       try {
         if (scope.value.startsWith('p:')) await API.addProgramAccess(scope.value.slice(2), mail, role.value);
         else await API.addEventAdmin(scope.value.slice(2), mail, role.value);
-        em.value = ''; toast(T('مُنحت الصلاحية')); reload();
+        em.value = ''; reload(); await grantAndInvite(mail);
       } catch (err) { toast(/duplicate|unique/i.test(errCode(err)) ? T('لهذا البريد صلاحية على النطاق نفسه؛ غيّرها من القائمة') : T('تعذّر الإضافة: ') + errCode(err)); }
     };
     em.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); add(); } });

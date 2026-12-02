@@ -31,6 +31,8 @@
     signOut: async () => { await sb.auth.signOut(); },
     isAdmin: async () => !!ok(await sb.rpc('is_admin')),
     myAccess: async () => ok(await sb.rpc('my_access')),
+    // Invitation: the same sign-in link, sent to someone who was just given access (creates their account if needed)
+    invite: async (email, redirectTo) => ok(await sb.auth.signInWithOtp({ email: String(email).trim().toLowerCase(), options: { emailRedirectTo: redirectTo, shouldCreateUser: true } })),
     magicLink: async (email, redirectTo) => ok(await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: redirectTo, shouldCreateUser: true } })),
     listEventAdmins: async (eventId) => ok(await sb.from('event_admins').select('email,role,created_at').eq('event_id', eventId).order('created_at')),
     listAllEventAdmins: async () => ok(await sb.from('event_admins').select('event_id,email,role,created_at').order('created_at')),
