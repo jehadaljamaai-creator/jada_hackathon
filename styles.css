@@ -535,7 +535,7 @@ html.branded .judge-hero { background: linear-gradient(135deg, var(--accent-soft
 .access-group .bs-h a { color: var(--accent); }
 .role-tag.viewer { color: #2F5D9E; font-weight: 600; }
 .ea-form .role-sel { flex: none; }
-@media (max-width: 520px) { .ea-form { flex-wrap: wrap; } .ea-form input { flex-basis: 100%; } .grant-row { grid-template-columns: minmax(0, 1fr) 32px; } .grant-row .role-sel, .grant-row .pill { grid-column: 1; grid-row: 2; justify-self: start; } .grant-row .g-invite { grid-column: 1; grid-row: 2; justify-self: end; } .grant-row .icon-btn, .grant-row > span:last-child { grid-column: 2; grid-row: 1 / span 2; } }
+@media (max-width: 520px) { .ea-form { flex-wrap: wrap; } .ea-form input { flex-basis: 100%; } .grant-row { grid-template-columns: minmax(0, 1fr) 32px; } .grant-row .role-sel, .grant-row .pill { grid-column: 1; grid-row: 2; justify-self: start; } .grant-row .g-invite, .grant-row .g-acts { grid-column: 1; grid-row: 2; justify-self: end; } .grant-row .icon-btn, .grant-row > span:last-child { grid-column: 2; grid-row: 1 / span 2; } }
 
 .g-invite { white-space: nowrap; }
 
@@ -547,3 +547,5 @@ html.branded .judge-hero { background: linear-gradient(135deg, var(--accent-soft
 .link-dlg h2 { margin: 0 0 8px; font-size: 1.15rem; }
 .link-dlg > * + * { margin-top: 12px; }
 .link-dlg .link-url { width: 100%; font-size: .85rem; font-family: ui-monospace, monospace; }
+
+.g-acts { display: inline-flex; gap: 4px; justify-self: end; }

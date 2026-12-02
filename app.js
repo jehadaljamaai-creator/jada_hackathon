@@ -990,6 +990,42 @@
     }
   }
   const grantAndInvite = async (mail) => { const r = await sendInvite(mail); toast(T('مُنحت الصلاحية') + ' — ' + r.msg); };
+  // Starting password set by the main organizer; the member can change it later from «كلمة المرور»
+  function genPassword() {
+    const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789', a = new Uint32Array(10);
+    crypto.getRandomValues(a); return [...a].map((x) => abc[x % abc.length]).join('');
+  }
+  function showPasswordDialog(mail, fresh) {
+    const old = document.getElementById('pwdDlg'); if (old) old.remove();
+    const pw = el('input', { type: 'text', id: 'staffPass', dir: 'ltr', autocomplete: 'new-password', spellcheck: 'false', minlength: '8', class: 'link-url', 'aria-label': T('كلمة المرور المبدئية') });
+    pw.value = genPassword();
+    const err = el('p', { class: 'err', hidden: true });
+    const done = el('div', { hidden: true });
+    const msg = () => T('السلام عليكم،\n\nأُنشئ لك حساب على منصة تحكيم جادة ثون:\n') + siteBase() + '#admin' + T('\nالبريد: ') + mail + T('\nكلمة المرور: ') + pw.value + T('\n\nيمكنك تغيير كلمة المرور بعد الدخول من زر «كلمة المرور».');
+    const save = el('button', { class: 'btn primary', type: 'button', id: 'staffPassSave', onclick: async () => {
+      err.hidden = true;
+      if (pw.value.length < 8) { err.textContent = T('كلمة المرور قصيرة؛ استخدم 8 أحرف على الأقل.'); err.hidden = false; return; }
+      save.disabled = true;
+      try {
+        await API.setStaffPassword(mail, pw.value);
+        pw.readOnly = true; gen.hidden = true; save.hidden = true; done.hidden = false;
+        toast(T('حُفظت بيانات الدخول'));
+      } catch (e2) { err.textContent = T('تعذّر الحفظ: ') + errCode(e2); err.hidden = false; save.disabled = false; }
+    } }, T('حفظ كلمة المرور'));
+    const gen = el('button', { class: 'btn', type: 'button', onclick: () => { pw.value = genPassword(); } }, T('توليد'));
+    done.append(el('p', { class: 'small', style: 'margin:0 0 8px;color:var(--ok)', text: T('جاهز. أرسل له البريد وكلمة المرور:') }),
+      el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
+        el('a', { class: 'btn primary', href: '#', onclick: (ev) => { ev.preventDefault(); location.href = 'mailto:' + encodeURIComponent(mail) + '?subject=' + encodeURIComponent(T('بيانات دخولك إلى منصة تحكيم جادة ثون')) + '&body=' + encodeURIComponent(msg()); } }, '✉ ' + T('إرسال بالبريد')),
+        el('a', { class: 'btn', href: '#', onclick: (ev) => { ev.preventDefault(); window.open('https://wa.me/?text=' + encodeURIComponent(msg()), '_blank', 'noopener'); } }, T('واتساب')),
+        el('button', { class: 'btn', type: 'button', onclick: () => copyText(msg()) }, T('نسخ'))));
+    const dlg = el('dialog', { id: 'pwdDlg', class: 'link-dlg', 'aria-labelledby': 'pwdDlgH' },
+      el('h2', { id: 'pwdDlgH', text: fresh ? T('أُضيف — حدّد له كلمة مرور مبدئية') : T('كلمة المرور المبدئية') }),
+      el('p', { class: 'small muted', style: 'margin:0' }, T('يدخل '), el('b', { dir: 'ltr', text: mail }), T(' ببريده وهذه الكلمة من صفحة الإدارة، ويستطيع تغييرها بعد الدخول. إن كان له حساب فستُستبدل كلمة مروره.')),
+      el('div', { class: 'row', style: 'gap:8px;flex-wrap:nowrap' }, pw, gen), err, done,
+      el('div', { class: 'row', style: 'justify-content:space-between;margin-top:4px' }, save, el('button', { class: 'btn', type: 'button', onclick: () => dlg.close() }, T('إغلاق'))));
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg); dlg.showModal(); pw.select();
+  }
   // Personal access link: reusable on any device until renewed; the organizer sends it by email or WhatsApp
   const accessUrl = (token) => siteBase() + '#a-' + token;
   async function showAccessLink(mail, fresh) {
@@ -1008,7 +1044,8 @@
       el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
         el('a', { class: 'btn primary', id: 'linkMail', href: '#', onclick: (ev) => { ev.preventDefault(); location.href = 'mailto:' + encodeURIComponent(mail) + '?subject=' + encodeURIComponent(T('رابط دخولك إلى منصة تحكيم جادة ثون')) + '&body=' + encodeURIComponent(body()); } }, '✉ ' + T('إرسال بالبريد')),
         el('a', { class: 'btn', id: 'linkWa', href: '#', onclick: (ev) => { ev.preventDefault(); window.open('https://wa.me/?text=' + encodeURIComponent(body()), '_blank', 'noopener'); } }, T('واتساب')),
-        el('button', { class: 'btn', type: 'button', id: 'linkCopy', onclick: () => copyText(url.value) }, T('نسخ الرابط'))),
+        el('button', { class: 'btn', type: 'button', id: 'linkCopy', onclick: () => copyText(url.value) }, T('نسخ الرابط')),
+        el('button', { class: 'btn ghost', type: 'button', id: 'linkToPwd', onclick: () => { close(); showPasswordDialog(mail, false); } }, '🔑 ' + T('أو بريد وكلمة مرور'))),
       el('div', { class: 'row', style: 'justify-content:space-between;margin-top:4px' },
         el('button', { class: 'btn ghost small', type: 'button', id: 'linkRenew', onclick: async () => {
           if (!confirm(T('تجديد الرابط يوقف الرابط الحالي ويُخرج ') + mail + T(' من كل أجهزته. متابعة؟'))) return;
@@ -1024,7 +1061,9 @@
       el('span', { class: 'g-who' }, el('span', { dir: 'ltr', class: 'ea-email', text: email }), note ? el('span', { class: 'small muted', text: note }) : null),
       onRole ? roleSelect(role, async (v) => { try { await onRole(v); toast(T('حُدّثت الصلاحية')); reload(); } catch (err) { toast(T('تعذّر التحديث: ') + errCode(err)); } })
         : el('span', { class: 'pill ' + role, text: T(ROLE_LABEL[role] || role) }),
-      S.isSuper ? el('button', { class: 'btn ghost small g-invite', type: 'button', 'aria-label': T('رابط الدخول لـ ') + email, onclick: () => showAccessLink(email) }, '🔗 ' + T('رابط الدخول')) : el('span'),
+      S.isSuper ? el('span', { class: 'g-acts' },
+        el('button', { class: 'btn ghost small g-invite', type: 'button', 'aria-label': T('رابط الدخول لـ ') + email, onclick: () => showAccessLink(email) }, '🔗 ' + T('رابط الدخول')),
+        el('button', { class: 'btn ghost small g-invite', type: 'button', 'aria-label': T('كلمة المرور المبدئية لـ ') + email, onclick: () => showPasswordDialog(email) }, '🔑')) : el('span'),
       onRemove ? el('button', { class: 'icon-btn', type: 'button', 'aria-label': T('إزالة الصلاحية عن ') + email, onclick: async () => {
         try { await onRemove(); toast(T('أُزيلت الصلاحية')); reload(); } catch (err) { toast(T('تعذّر التحديث: ') + errCode(err)); }
       } }, '✕') : el('span'));
@@ -1037,7 +1076,7 @@
       const mail = inp.value.trim().toLowerCase();
       if (!EMAIL_RE.test(mail)) { toast(T('اكتب بريداً إلكترونياً صحيحاً')); inp.focus(); return; }
       if (!confirm(T('سيحصل ') + mail + T(' على صلاحية كاملة: كل البرامج والهاكاثونات، وإنشاء هاكاثونات، ومنح الصلاحيات وإزالتها. متابعة؟'))) return;
-      try { await API.addSuperAdmin(mail); inp.value = ''; await grantAndInvite(mail); reload(); }
+      try { await API.addSuperAdmin(mail); inp.value = ''; await reload(); showPasswordDialog(mail, true); }
       catch (err) { toast(/duplicate/i.test(errCode(err)) ? T('هذا البريد منظّم رئيسي من قبل') : T('تعذّر الإضافة: ') + errCode(err)); }
     };
     inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); add(); } });
@@ -1047,7 +1086,9 @@
       list.append(el('div', { class: 'grant-row' },
         el('span', { class: 'g-who' }, el('span', { dir: 'ltr', class: 'ea-email', text: r.email }), self ? el('span', { class: 'small muted', text: T('أنت') }) : null),
         el('span', { class: 'pill super', text: T('منظّم رئيسي') }),
-        self ? el('span') : el('button', { class: 'btn ghost small g-invite', type: 'button', 'aria-label': T('إعادة إرسال رابط الدعوة إلى ') + r.email, onclick: async (ev) => { const b = ev.currentTarget; b.disabled = true; toast((await sendInvite(r.email)).msg); setTimeout(() => { b.disabled = false; }, 4000); } }, '✉ ' + T('دعوة')),
+        self ? el('span') : el('span', { class: 'g-acts' },
+          el('button', { class: 'btn ghost small g-invite', type: 'button', 'aria-label': T('كلمة المرور المبدئية لـ ') + r.email, onclick: () => showPasswordDialog(r.email) }, '🔑 ' + T('كلمة المرور')),
+          el('button', { class: 'btn ghost small g-invite', type: 'button', 'aria-label': T('إعادة إرسال رابط الدعوة إلى ') + r.email, onclick: async (ev) => { const b = ev.currentTarget; b.disabled = true; toast((await sendInvite(r.email)).msg); setTimeout(() => { b.disabled = false; }, 4000); } }, '✉')),
         self ? el('span') : el('button', { class: 'icon-btn', type: 'button', 'aria-label': T('إزالة الصلاحية عن ') + r.email, onclick: async () => {
           if (!confirm(T('إزالة ') + r.email + T(' من المنظّمين الرئيسيين؟'))) return;
           try { await API.removeSuperAdmin(r.email); toast(T('أُزيلت الصلاحية')); reload(); } catch (err) { toast(T('تعذّر التحديث: ') + errCode(err)); }
@@ -1055,7 +1096,7 @@
     }
     return el('div', { class: 'card', id: 'superCard' },
       el('div', { class: 'sec-title' }, el('h2', { text: T('المنظّمون الرئيسيون') }), el('span', { class: 'small muted tnum', text: rows.length + ' ' + T('شخص') })),
-      el('p', { class: 'small muted', style: 'margin:0 0 10px', text: T('صلاحية كاملة مثلك: كل البرامج والهاكاثونات، ولوحة البرامج، وإنشاء الهاكاثونات، وهذه الصفحة. تصله دعوة بالبريد يدخل بها مرة واحدة، فتطلب منه المنصة اختيار كلمة مرور يدخل بها بعد ذلك متى شاء. لا يستطيع أحد إزالة نفسه.') }),
+      el('p', { class: 'small muted', style: 'margin:0 0 10px', text: T('صلاحية كاملة مثلك: كل البرامج والهاكاثونات، ولوحة البرامج، وإنشاء الهاكاثونات، وهذه الصفحة. تحدّد له كلمة مرور مبدئية من زر 🔑، ويستطيع تغييرها بعد الدخول. لا يستطيع أحد إزالة نفسه.') }),
       list,
       el('div', { class: 'ea-form', style: 'margin-top:10px' }, inp, el('button', { class: 'btn', type: 'button', id: 'addSuper', onclick: add }, T('+ إضافة منظّم رئيسي'))));
   }

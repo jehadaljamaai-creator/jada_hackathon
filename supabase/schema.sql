@@ -163,6 +163,35 @@ begin
     on conflict (user_id) do update set email = excluded.email, created_at = now();
   return e;
 end $$;
+-- The main organizer creates a team member's account with a starting password (or resets it).
+-- The account counts as confirmed; the member can change the password later from the admin bar.
+create or replace function public.set_staff_password(p_email text, p_password text)
+returns void language plpgsql security definer set search_path = public, auth, extensions as $$
+declare e text := lower(trim(coalesce(p_email, ''))); uid uuid;
+begin
+  if not public.is_admin() then raise exception 'not allowed'; end if;
+  if e !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then raise exception 'invalid email'; end if;
+  if length(coalesce(p_password, '')) < 8 then raise exception 'password too short'; end if;
+  select id into uid from auth.users where lower(email) = e and coalesce(is_anonymous, false) = false limit 1;
+  if uid is null then
+    uid := gen_random_uuid();
+    insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+                            raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+                            confirmation_token, recovery_token, email_change_token_new, email_change)
+    values ('00000000-0000-0000-0000-000000000000', uid, 'authenticated', 'authenticated', e,
+            extensions.crypt(p_password, extensions.gen_salt('bf')), now(),
+            '{"provider":"email","providers":["email"]}'::jsonb, '{}'::jsonb, now(), now(), '', '', '', '');
+  else
+    update auth.users set encrypted_password = extensions.crypt(p_password, extensions.gen_salt('bf')),
+                          email_confirmed_at = coalesce(email_confirmed_at, now()), updated_at = now()
+    where id = uid;
+  end if;
+  insert into auth.identities (id, user_id, identity_data, provider, provider_id, created_at, updated_at)
+  select gen_random_uuid(), uid, jsonb_build_object('sub', uid::text, 'email', e, 'email_verified', true), 'email', uid::text, now(), now()
+  where not exists (select 1 from auth.identities where user_id = uid and provider = 'email');
+end $$;
+revoke all on function public.set_staff_password(text, text) from public, anon;
+grant execute on function public.set_staff_password(text, text) to authenticated;
 revoke all on function public.access_link(text, boolean) from public, anon;
 revoke all on function public.claim_access(text) from public, anon;
 grant execute on function public.access_link(text, boolean) to authenticated;

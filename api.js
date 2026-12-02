@@ -33,6 +33,7 @@
     myAccess: async () => ok(await sb.rpc('my_access')),
     // Invitation: the same sign-in link, sent to someone who was just given access (creates their account if needed)
     verifyCode: async (email, token) => ok(await sb.auth.verifyOtp({ email: String(email).trim().toLowerCase(), token: String(token).replace(/\s/g, ''), type: 'email' })),
+    setStaffPassword: async (email, password) => ok(await sb.rpc('set_staff_password', { p_email: String(email).trim().toLowerCase(), p_password: password })),
     signInAnon: async () => ok(await sb.auth.signInAnonymously()),
     claimAccess: async (token) => ok(await sb.rpc('claim_access', { p_token: token })),
     accessLink: async (email, renew) => ok(await sb.rpc('access_link', { p_email: String(email).trim().toLowerCase(), p_renew: !!renew })),
