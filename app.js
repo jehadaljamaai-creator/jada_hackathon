@@ -727,7 +727,7 @@
         await API.magicLink(em, siteBase());
         info.textContent = T('أرسلنا رابط دخول إلى ') + em + T('. افتحه من هذا الجهاز لتدخل مباشرة، وتحقق من مجلد الرسائل غير المرغوبة.');
         info.hidden = false;
-      } catch (e2) { err.textContent = /rate|seconds|limit/i.test(errCode(e2)) ? T('طلبت رابطاً قبل قليل؛ انتظر دقيقة ثم حاول مرة أخرى.') : T('تعذّر إرسال الرابط: ') + errCode(e2); err.hidden = false; }
+      } catch (e2) { err.textContent = /signups? not allowed/i.test(errCode(e2)) ? T('هذا البريد غير مسجّل بعد، ولا يمكن إنشاء حسابات جديدة حالياً. تواصل مع المنظّم الرئيسي.') : /rate|seconds|limit/i.test(errCode(e2)) ? T('طلبت رابطاً قبل قليل؛ انتظر دقيقة ثم حاول مرة أخرى.') : T('تعذّر إرسال الرابط: ') + errCode(e2); err.hidden = false; }
       magic.disabled = false;
     } }, T('أرسل لي رابط الدخول'));
     const form = el('form', { class: 'card login' },

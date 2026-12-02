@@ -108,8 +108,11 @@ create table if not exists public.program_access (
   primary key (program, email)
 );
 
+-- Only a confirmed email counts, so an account opened with someone else's address grants nothing.
 create or replace function public.my_email()
-returns text language sql stable as $$ select lower(coalesce(auth.jwt() ->> 'email', '')) $$;
+returns text language sql stable security definer set search_path = public, auth as $$
+  select coalesce((select lower(u.email) from auth.users u where u.id = auth.uid() and u.email_confirmed_at is not null), '')
+$$;
 
 -- 'super' | 'admin' | 'viewer' | null — the strongest grant wins
 create or replace function public.access_role(p_event_id uuid)

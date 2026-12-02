@@ -308,6 +308,7 @@
 " (إن كان مسجلاً). افتح الرابط من هذا الجهاز خلال ساعة، وتحقق من مجلد الرسائل غير المرغوبة.": " (if it is registered). Open the link on this device within an hour, and check your spam folder.",
 "طلبت رابطاً قبل قليل؛ انتظر دقيقة ثم حاول مرة أخرى.": "You requested a link a moment ago; wait a minute and try again.",
 "تعذّر إرسال الرابط: ": "Could not send the link: ",
+"هذا البريد غير مسجّل بعد، ولا يمكن إنشاء حسابات جديدة حالياً. تواصل مع المنظّم الرئيسي.": "This email is not registered yet and new accounts are currently disabled. Contact the main organizer.",
 "نسيت كلمة المرور؟": "Forgot password?",
 "البريد الإلكتروني": "Email",
 "كلمة المرور": "Password",
