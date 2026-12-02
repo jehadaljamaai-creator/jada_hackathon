@@ -24,7 +24,7 @@
 
   const INITIAL_HASH = location.hash || '';
   const S = {
-    recovery: /type=recovery/.test(INITIAL_HASH), recoveryErr: /error_code=|error=access_denied/.test(INITIAL_HASH),
+    recovery: /type=recovery/.test(INITIAL_HASH), setPwd: /type=(magiclink|signup|invite|email)\b/.test(INITIAL_HASH), recoveryErr: /error_code=|error=access_denied/.test(INITIAL_HASH),
     route: 'judge', code: null,
     pub: null, pubErr: false,          // public_state
     js: null, jsErr: null,             // judge_session
@@ -767,16 +767,20 @@
     });
     page.append(form);
   }
-  function renderNewPassword(page) {
-    page.append(el('div', { class: 'page-head' }, el('div', {}, el('h1', { text: T('تعيين كلمة مرور جديدة') }),
-      el('p', { class: 'lead', text: T('اختر كلمة مرور جديدة لحسابك') + (S.user && S.user.email ? ' (' + S.user.email + ')' : '') + '.' }))));
+  const pwdBtn = () => (S.user && S.user.email && !S.user.is_anonymous ? el('button', { class: 'btn ghost', type: 'button', id: 'pwdBtn', onclick: () => { S.setPwd = 'change'; render(); window.scrollTo(0, 0); } }, T('كلمة المرور')) : null);
+  // welcome: first sign-in by an emailed (one-time) link → pick a password so later sign-ins need no email at all
+  function renderNewPassword(page, welcome) {
+    page.append(el('div', { class: 'page-head' }, el('div', {}, el('h1', { text: welcome ? T('أهلاً بك، اختر كلمة مرور') : T('تعيين كلمة مرور جديدة') }),
+      el('p', { class: 'lead', text: (welcome ? T('رابط البريد يعمل مرة واحدة فقط. اختر كلمة مرور لحسابك') : T('اختر كلمة مرور جديدة لحسابك')) + (S.user && S.user.email ? ' (' + S.user.email + ')' : '') + (welcome ? T('، وبعدها ادخل ببريدك وكلمة المرور من أي جهاز وفي أي وقت.') : '.') }))));
     const p1 = el('input', { type: 'password', id: 'newPass1', autocomplete: 'new-password', dir: 'ltr', minlength: '8' });
     const p2 = el('input', { type: 'password', id: 'newPass2', autocomplete: 'new-password', dir: 'ltr', minlength: '8' });
     const err = el('p', { class: 'err', hidden: true });
     const btn = el('button', { class: 'btn primary', type: 'submit' }, T('حفظ كلمة المرور'));
     const form = el('form', { class: 'card login' },
       el('label', { class: 'f' }, T('كلمة المرور الجديدة (8 أحرف على الأقل)'), p1),
-      el('label', { class: 'f' }, T('أعد كتابتها للتأكيد'), p2), err, btn);
+      el('label', { class: 'f' }, T('أعد كتابتها للتأكيد'), p2), err,
+      el('div', { class: 'row', style: 'justify-content:space-between' }, btn,
+        el('button', { class: 'btn ghost small', type: 'button', id: 'skipPwd', onclick: () => { S.setPwd = false; render(); } }, welcome ? T('لاحقاً') : T('إلغاء'))));
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault(); err.hidden = true;
       if (p1.value.length < 8) { err.textContent = T('كلمة المرور قصيرة؛ استخدم 8 أحرف على الأقل.'); err.hidden = false; return; }
@@ -784,7 +788,7 @@
       btn.disabled = true;
       try {
         await API.updatePassword(p1.value);
-        S.recovery = false;
+        S.recovery = false; S.setPwd = false;
         await refreshAuth();
         if (S.isAdmin) await loadAdmin(true);
         toast(T('تم تغيير كلمة المرور'));
@@ -905,7 +909,7 @@
       el('div', { class: 'row' },
         el('a', { class: 'btn primary', href: '#admin/new', id: 'newEventBtn' }, T('+ هاكاثون جديد')),
         el('a', { class: 'btn', href: '#admin/access', id: 'accessBtn' }, T('الصلاحيات')),
-        el('button', { class: 'btn ghost', type: 'button', onclick: async () => { await API.signOut(); S.adminDraft = null; S.adminDirty = false; await refreshAuth(); render(); } }, T('خروج')))));
+        pwdBtn(), el('button', { class: 'btn ghost', type: 'button', onclick: async () => { await API.signOut(); S.adminDraft = null; S.adminDirty = false; await refreshAuth(); render(); } }, T('خروج')))));
     page.append(el('div', { class: 'stats' },
       stat(T('البرامج'), String(programs.size)),
       stat(T('الهاكاثونات'), String(evs.length)),
@@ -939,7 +943,7 @@
     const a = S.admin, ov = a.overview || new Map();
     page.append(el('div', { class: 'page-head' },
       el('div', {}, el('h1', { text: T('هاكاثوناتك') }), el('p', { class: 'lead', text: T('هذه الهاكاثونات التي مُنحت صلاحية إدارتها.') })),
-      el('button', { class: 'btn ghost', type: 'button', onclick: async () => { await API.signOut(); S.adminDraft = null; S.adminDirty = false; await refreshAuth(); render(); } }, T('خروج'))));
+      pwdBtn(), el('button', { class: 'btn ghost', type: 'button', onclick: async () => { await API.signOut(); S.adminDraft = null; S.adminDirty = false; await refreshAuth(); render(); } }, T('خروج'))));
     if (!a.events.length) { page.append(el('div', { class: 'card empty' }, el('h2', { text: S.loaded ? T('لا توجد هاكاثونات مسندة إليك') : T('جارٍ التحميل…') }))); return; }
     const grid = el('div', { class: 'ev-grid' });
     for (const x of a.events) grid.append(eventCard(x, ov.get(x.id) || {}));
@@ -1051,7 +1055,7 @@
     }
     return el('div', { class: 'card', id: 'superCard' },
       el('div', { class: 'sec-title' }, el('h2', { text: T('المنظّمون الرئيسيون') }), el('span', { class: 'small muted tnum', text: rows.length + ' ' + T('شخص') })),
-      el('p', { class: 'small muted', style: 'margin:0 0 10px', text: T('صلاحية كاملة مثلك: كل البرامج والهاكاثونات، ولوحة البرامج، وإنشاء الهاكاثونات، وهذه الصفحة. لا يستطيع أحد إزالة نفسه.') }),
+      el('p', { class: 'small muted', style: 'margin:0 0 10px', text: T('صلاحية كاملة مثلك: كل البرامج والهاكاثونات، ولوحة البرامج، وإنشاء الهاكاثونات، وهذه الصفحة. تصله دعوة بالبريد يدخل بها مرة واحدة، فتطلب منه المنصة اختيار كلمة مرور يدخل بها بعد ذلك متى شاء. لا يستطيع أحد إزالة نفسه.') }),
       list,
       el('div', { class: 'ea-form', style: 'margin-top:10px' }, inp, el('button', { class: 'btn', type: 'button', id: 'addSuper', onclick: add }, T('+ إضافة منظّم رئيسي'))));
   }
@@ -1170,6 +1174,7 @@
       return;
     }
     if (!S.user) return renderLogin(page);
+    if (S.setPwd && S.user.email && !S.user.is_anonymous) return renderNewPassword(page, S.setPwd !== 'change');
     // A device signed in by a personal link that no longer grants anything: show the reason and the normal sign-in
     if (!S.isAdmin && (S.user.is_anonymous || !S.user.email)) {
       if (!S.linkErr) S.linkErr = S.myEmail ? T('لم تعد لديك صلاحية على أي هاكاثون. تواصل مع المنظّم الرئيسي.') : T('هذا الرابط غير صالح أو جُدّد. اطلب رابطك الجديد من المنظّم الرئيسي.');
@@ -1211,7 +1216,7 @@
       el('div', { class: 'row' },
         d.id ? el('a', { class: 'btn', href: '#live/' + d.id }, T('شاشة النتائج')) : null,
         d.id ? el('a', { class: 'btn', href: '#winners/' + d.id }, T('شاشة الفائزين')) : null,
-        el('button', { class: 'btn ghost', type: 'button', onclick: async () => { await API.signOut(); S.adminDraft = null; S.adminDirty = false; await refreshAuth(); render(); } }, T('خروج')))));
+        pwdBtn(), el('button', { class: 'btn ghost', type: 'button', onclick: async () => { await API.signOut(); S.adminDraft = null; S.adminDirty = false; await refreshAuth(); render(); } }, T('خروج')))));
 
     const reqs = (e && a.requests[e.id]) || [];
     if (reqs.length) {
@@ -1639,6 +1644,11 @@
   window.addEventListener('jada:lang', () => { lastPositions = new Map(); render(); });
   async function boot() {
     I18N.applyStatic();
+    // Returning from an emailed sign-in link: Supabase reads the tokens and clears the address; land on the admin page.
+    if (/access_token=|error_code=|type=recovery/.test(INITIAL_HASH)) {
+      if (API.configured) { try { await API.getUser(); } catch {} }   // let Supabase read the tokens first
+      if (/access_token=|error_code=|type=recovery/.test(location.hash) || !location.hash.replace('#', '')) { try { history.replaceState(null, '', location.pathname + location.search + '#admin'); } catch {} }
+    }
     await route();
     if (!API.configured) return;
     await refreshAuth();
