@@ -700,9 +700,28 @@
       el('p', { class: 'lead', text: T('هذه الصفحة لإدارة الهاكاثونات. يستخدم المحكّمون روابطهم الخاصة ولا يحتاجون إلى تسجيل الدخول.') }))));
     const email = el('input', { type: 'email', id: 'loginEmail', autocomplete: 'username', placeholder: 'name@example.com', dir: 'ltr' });
     const pass = el('input', { type: 'password', id: 'loginPass', autocomplete: 'current-password', dir: 'ltr' });
-    const err = el('p', { class: 'err', hidden: S.recoveryErr ? null : true, text: S.recoveryErr ? T('انتهت صلاحية رابط استعادة كلمة المرور أو استُخدم من قبل. اطلب رابطاً جديداً.') : '' });
+    const err = el('p', { class: 'err', hidden: S.recoveryErr ? null : true, text: S.recoveryErr ? T('انتهت صلاحية الرابط أو استُخدم من قبل؛ بعض تطبيقات البريد تفتح الروابط تلقائياً لفحصها. اكتب بريدك واضغط «أرسل لي رابط الدخول»، ثم ادخل بالرمز الذي يصلك في الرسالة.') : '' });
     const info = el('p', { class: 'small', style: 'margin:0;color:var(--ok)', hidden: true });
     const btn = el('button', { class: 'btn primary', type: 'submit' }, T('دخول'));
+    // Sign in with the numeric code from the email: works even when the mail app has already opened (used up) the link
+    const code = el('input', { type: 'text', id: 'loginCode', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '10', dir: 'ltr', placeholder: '123456', 'aria-label': T('رمز الدخول') });
+    const codeBtn = el('button', { class: 'btn', type: 'button', id: 'codeBtn', onclick: async () => {
+      err.hidden = true;
+      const em = email.value.trim(), tk = code.value.replace(/\D/g, '');
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) { err.textContent = T('اكتب بريدك الإلكتروني أولاً.'); err.hidden = false; email.focus(); return; }
+      if (tk.length < 6) { err.textContent = T('اكتب الرمز المكوّن من 6 أرقام كما وصلك في الرسالة.'); err.hidden = false; code.focus(); return; }
+      codeBtn.disabled = true;
+      try {
+        await API.verifyCode(em, tk);
+        await refreshAuth();
+        if (S.isAdmin) { await loadAdmin(true); toast(T('أهلاً بك')); }
+        render();
+      } catch (e2) { err.textContent = /expired|invalid/i.test(errCode(e2)) ? T('الرمز غير صحيح أو انتهت صلاحيته. اطلب رمزاً جديداً من «أرسل لي رابط الدخول».') : T('تعذّر الدخول: ') + errCode(e2); err.hidden = false; }
+      codeBtn.disabled = false;
+    } }, T('دخول بالرمز'));
+    code.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); codeBtn.click(); } });
+    const codeBox = el('div', { class: 'f code-box', hidden: S.recoveryErr ? null : true },
+      el('span', { text: T('رمز الدخول من الرسالة') }), el('div', { class: 'row', style: 'gap:8px;flex-wrap:nowrap' }, code, codeBtn));
     const forgot = el('button', { class: 'btn ghost small', type: 'button', id: 'forgotBtn', onclick: async () => {
       err.hidden = true; info.hidden = true;
       const em = email.value.trim();
@@ -725,16 +744,17 @@
       magic.disabled = true;
       try {
         await API.magicLink(em, siteBase());
-        info.textContent = T('أرسلنا رابط دخول إلى ') + em + T('. افتحه من هذا الجهاز لتدخل مباشرة، وتحقق من مجلد الرسائل غير المرغوبة.');
-        info.hidden = false;
+        info.textContent = T('أرسلنا رسالة دخول إلى ') + em + T('. اضغط الرابط فيها، أو اكتب الرمز الذي فيها هنا. تحقق من مجلد الرسائل غير المرغوبة.');
+        info.hidden = false; codeBox.hidden = false; code.focus();
       } catch (e2) { err.textContent = /signups? not allowed/i.test(errCode(e2)) ? T('هذا البريد غير مسجّل بعد، ولا يمكن إنشاء حسابات جديدة حالياً. تواصل مع المنظّم الرئيسي.') : /rate|seconds|limit/i.test(errCode(e2)) ? T('طلبت رابطاً قبل قليل؛ انتظر دقيقة ثم حاول مرة أخرى.') : T('تعذّر إرسال الرابط: ') + errCode(e2); err.hidden = false; }
       magic.disabled = false;
     } }, T('أرسل لي رابط الدخول'));
     const form = el('form', { class: 'card login' },
       el('label', { class: 'f' }, T('البريد الإلكتروني'), email),
-      el('label', { class: 'f' }, T('كلمة المرور'), pass), err, info,
+      el('label', { class: 'f' }, T('كلمة المرور'), pass), err, info, codeBox,
       el('div', { class: 'row', style: 'justify-content:space-between' }, btn, el('div', { class: 'row', style: 'gap:4px' }, magic, forgot)),
-      el('p', { class: 'small muted', style: 'margin:0', text: T('مسؤولو الهاكاثونات: أول مرة؟ اكتب بريدك واضغط «أرسل لي رابط الدخول».') }));
+      el('button', { class: 'btn ghost small', type: 'button', id: 'haveCode', style: 'align-self:flex-start', onclick: () => { codeBox.hidden = false; code.focus(); } }, T('لديّ رمز دخول')),
+      el('p', { class: 'small muted', style: 'margin:0', text: T('مسؤولو الهاكاثونات: بلا كلمة مرور؟ اكتب بريدك واضغط «أرسل لي رابط الدخول»، ثم اضغط الرابط أو اكتب الرمز.') }));
     form.addEventListener('submit', async (ev) => {
       ev.preventDefault(); err.hidden = true; btn.disabled = true;
       try {

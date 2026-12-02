@@ -538,3 +538,5 @@ html.branded .judge-hero { background: linear-gradient(135deg, var(--accent-soft
 @media (max-width: 520px) { .ea-form { flex-wrap: wrap; } .ea-form input { flex-basis: 100%; } .grant-row { grid-template-columns: minmax(0, 1fr) 32px; } .grant-row .role-sel, .grant-row .pill { grid-column: 1; grid-row: 2; justify-self: start; } .grant-row .g-invite { grid-column: 1; grid-row: 2; justify-self: end; } .grant-row .icon-btn, .grant-row > span:last-child { grid-column: 2; grid-row: 1 / span 2; } }
 
 .g-invite { white-space: nowrap; }
+
+.code-box #loginCode { flex: 1; min-width: 0; letter-spacing: .2em; font-variant-numeric: tabular-nums; }
