@@ -77,10 +77,31 @@ create table if not exists public.admins (
 
 -- ---------- الصلاحيات ----------
 
--- Only a confirmed email counts, so an account opened with someone else's address grants nothing.
-create or replace function public.my_email()
+-- Personal access links: one reusable secret link per team member's email. Opening it on any device
+-- signs that device in (anonymous session) as that email, with exactly the grants that email holds.
+-- Renewing the link signs every device out. Main organizers sign in with their email only.
+create table if not exists public.access_links (
+  email      text primary key check (email = lower(email) and position('@' in email) > 1),
+  token      text not null unique default replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''),
+  created_at timestamptz not null default now()
+);
+create table if not exists public.access_sessions (
+  user_id    uuid primary key,
+  email      text not null references public.access_links(email) on delete cascade,
+  created_at timestamptz not null default now()
+);
+alter table public.access_links    enable row level security;
+alter table public.access_sessions enable row level security;
+
+-- The email verified by Supabase Auth. Only a confirmed email counts, so an account opened with someone else's address grants nothing.
+create or replace function public.real_email()
 returns text language sql stable security definer set search_path = public, auth as $$
   select coalesce((select lower(u.email) from auth.users u where u.id = auth.uid() and u.email_confirmed_at is not null), '')
+$$;
+-- The email whose grants apply: the verified one, or the one bound to this device by an access link.
+create or replace function public.my_email()
+returns text language sql stable security definer set search_path = public, auth as $$
+  select coalesce(nullif(public.real_email(), ''), (select s.email from public.access_sessions s where s.user_id = auth.uid()), '')
 $$;
 
 alter table public.admins add column if not exists created_at timestamptz not null default now();
@@ -89,7 +110,7 @@ create or replace function public.is_admin()
 returns boolean
 language sql stable security definer set search_path = public
 as $$
-  select public.my_email() <> '' and exists (select 1 from public.admins where lower(email) = public.my_email());
+  select public.real_email() <> '' and exists (select 1 from public.admins where lower(email) = public.real_email());
 $$;
 
 -- Main organizers manage each other. Nobody can remove themselves, so there is always at least one.
@@ -108,13 +129,44 @@ returns void language plpgsql security definer set search_path = public as $$
 declare e text := lower(trim(coalesce(p_email, '')));
 begin
   if not public.is_admin() then raise exception 'not allowed'; end if;
-  if e = public.my_email() then raise exception 'cannot remove yourself'; end if;
+  if e = public.real_email() then raise exception 'cannot remove yourself'; end if;
   delete from public.admins where lower(email) = e;
 end $$;
 revoke all on function public.add_super_admin(text) from public, anon;
 revoke all on function public.remove_super_admin(text) from public, anon;
 grant execute on function public.add_super_admin(text) to authenticated;
 grant execute on function public.remove_super_admin(text) to authenticated;
+
+-- The main organizer gets (or renews) a team member's personal link.
+create or replace function public.access_link(p_email text, p_renew boolean default false)
+returns text language plpgsql security definer set search_path = public as $$
+declare e text := lower(trim(coalesce(p_email, ''))); t text;
+begin
+  if not public.is_admin() then raise exception 'not allowed'; end if;
+  if e !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then raise exception 'invalid email'; end if;
+  if p_renew then delete from public.access_links where email = e; end if;   -- cascades: every device signed out
+  insert into public.access_links(email) values (e) on conflict (email) do nothing;
+  select token into t from public.access_links where email = e;
+  return t;
+end $$;
+
+-- Opening a link: binds this (anonymous) session to the link's email. Returns the email, or null for an unknown link.
+create or replace function public.claim_access(p_token text)
+returns text language plpgsql security definer set search_path = public, auth as $$
+declare e text;
+begin
+  if auth.uid() is null then raise exception 'sign in first'; end if;
+  if public.real_email() <> '' then raise exception 'already signed in with email'; end if;
+  select email into e from public.access_links where token = lower(trim(coalesce(p_token, '')));
+  if e is null then return null; end if;
+  insert into public.access_sessions(user_id, email) values (auth.uid(), e)
+    on conflict (user_id) do update set email = excluded.email, created_at = now();
+  return e;
+end $$;
+revoke all on function public.access_link(text, boolean) from public, anon;
+revoke all on function public.claim_access(text) from public, anon;
+grant execute on function public.access_link(text, boolean) to authenticated;
+grant execute on function public.claim_access(text) to authenticated;
 
 -- Access for team members, granted by the main organizer:
 --   role 'admin'  = secondary admin (manages), role 'viewer' = view only
@@ -186,6 +238,7 @@ language sql stable security definer set search_path = public
 as $$
   select jsonb_build_object(
     'super', public.is_admin(),
+    'email', public.my_email(),
     'events', coalesce((select jsonb_agg(jsonb_build_object('id', e.id, 'role', r.role))
                         from public.events e cross join lateral (select public.access_role(e.id) as role) r
                         where r.role in ('admin', 'viewer')), '[]'::jsonb));
@@ -515,6 +568,7 @@ grant execute on function public.can_view(uuid) to anon, authenticated;
 grant execute on function public.access_role(uuid) to anon, authenticated;
 grant execute on function public.can_upload() to anon, authenticated;
 grant execute on function public.my_email() to anon, authenticated;
+grant execute on function public.real_email() to anon, authenticated;
 grant execute on function public.event_judges(uuid) to authenticated;
 revoke all on function public.is_staff() from public;
 revoke all on function public.my_access() from public;
