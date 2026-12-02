@@ -958,7 +958,7 @@
   }
   // Email the person a sign-in link so they can join with one click; returns the message to show
   async function sendInvite(mail) {
-    try { await API.invite(mail, siteBase() + '#admin'); return { ok: true, msg: T('أُرسل رابط الدعوة إلى ') + mail }; }
+    try { await API.invite(mail, siteBase()); return { ok: true, msg: T('أُرسل رابط الدعوة إلى ') + mail }; }
     catch (err) {
       const c = errCode(err);
       return { ok: false, msg: /rate|seconds|limit/i.test(c) ? T('تعذّر إرسال الدعوة الآن لتجاوز حد الرسائل؛ أعد الإرسال بعد قليل من زر ✉ بجانب البريد.')
