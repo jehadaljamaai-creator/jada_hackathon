@@ -540,3 +540,10 @@ html.branded .judge-hero { background: linear-gradient(135deg, var(--accent-soft
 .g-invite { white-space: nowrap; }
 
 .code-box #loginCode { flex: 1; min-width: 0; letter-spacing: .2em; font-variant-numeric: tabular-nums; }
+
+/* personal access link dialog */
+.link-dlg { border: 1px solid var(--line); border-radius: 16px; padding: 20px; width: min(520px, calc(100vw - 32px)); background: var(--panel); color: var(--fg); box-shadow: 0 20px 60px rgba(0,0,0,.25); }
+.link-dlg::backdrop { background: rgba(10, 16, 14, .45); }
+.link-dlg h2 { margin: 0 0 8px; font-size: 1.15rem; }
+.link-dlg > * + * { margin-top: 12px; }
+.link-dlg .link-url { width: 100%; font-size: .85rem; font-family: ui-monospace, monospace; }

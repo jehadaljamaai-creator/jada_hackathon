@@ -184,7 +184,7 @@
     // isSuper: the main organizer (all programs + dashboard). isAdmin: may manage at least one hackathon.
     try {
       const acc = S.user ? (API.myAccess ? await API.myAccess() : { super: await API.isAdmin(), events: [] }) : null;
-      S.isSuper = !!(acc && acc.super); S.myEvents = ((acc && acc.events) || []).map((x) => (typeof x === 'string' ? { id: x, role: 'admin' } : x)); S.isAdmin = S.isSuper || S.myEvents.length > 0;
+      S.myEmail = (acc && acc.email) || (S.user && S.user.email) || ''; S.isSuper = !!(acc && acc.super); S.myEvents = ((acc && acc.events) || []).map((x) => (typeof x === 'string' ? { id: x, role: 'admin' } : x)); S.isAdmin = S.isSuper || S.myEvents.length > 0;
     } catch { S.isAdmin = false; S.isSuper = false; S.myEvents = []; }
   }
 
@@ -700,7 +700,7 @@
       el('p', { class: 'lead', text: T('هذه الصفحة لإدارة الهاكاثونات. يستخدم المحكّمون روابطهم الخاصة ولا يحتاجون إلى تسجيل الدخول.') }))));
     const email = el('input', { type: 'email', id: 'loginEmail', autocomplete: 'username', placeholder: 'name@example.com', dir: 'ltr' });
     const pass = el('input', { type: 'password', id: 'loginPass', autocomplete: 'current-password', dir: 'ltr' });
-    const err = el('p', { class: 'err', hidden: S.recoveryErr ? null : true, text: S.recoveryErr ? T('انتهت صلاحية الرابط أو استُخدم من قبل؛ بعض تطبيقات البريد تفتح الروابط تلقائياً لفحصها. اكتب بريدك واضغط «أرسل لي رابط الدخول»، ثم ادخل بالرمز الذي يصلك في الرسالة.') : '' });
+    const err = el('p', { class: 'err', hidden: S.recoveryErr || S.linkErr ? null : true, text: S.linkErr ? S.linkErr : S.recoveryErr ? T('انتهت صلاحية الرابط أو استُخدم من قبل؛ بعض تطبيقات البريد تفتح الروابط تلقائياً لفحصها. اكتب بريدك واضغط «أرسل لي رابط الدخول»، ثم ادخل بالرمز الذي يصلك في الرسالة.') : '' });
     const info = el('p', { class: 'small', style: 'margin:0;color:var(--ok)', hidden: true });
     const btn = el('button', { class: 'btn primary', type: 'submit' }, T('دخول'));
     // Sign in with the numeric code from the email: works even when the mail app has already opened (used up) the link
@@ -964,7 +964,7 @@
     const add = async () => {
       const em = inp.value.trim().toLowerCase();
       if (!EMAIL_RE.test(em)) { toast(T('اكتب بريداً إلكترونياً صحيحاً')); inp.focus(); return; }
-      try { await API.addEventAdmin(eventId, em, role.value); inp.value = ''; load(); await grantAndInvite(em); }
+      try { await API.addEventAdmin(eventId, em, role.value); inp.value = ''; load(); showAccessLink(em, true); }
       catch (err) { toast(/duplicate|unique/i.test(errCode(err)) ? T('هذا البريد مضاف من قبل') : T('تعذّر الإضافة: ') + errCode(err)); }
     };
     inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); add(); } });
@@ -972,7 +972,7 @@
       el('div', { class: 'sec-title' }, el('h2', { text: T('صلاحيات هذا الهاكاثون') }), el('a', { class: 'small', href: '#admin/access' }, T('كل الصلاحيات ←'))),
       list,
       el('div', { class: 'ea-form' }, inp, role, el('button', { class: 'btn', type: 'button', id: 'addEventAdmin', onclick: add }, T('+ منح'))),
-      el('p', { class: 'small muted', style: 'margin:12px 0 0', text: T('أدمن ثانوي: يدير هذا الهاكاثون. مطّلع: يرى بياناته ونتائجه دون تعديل. يصل صاحب الصلاحية رابط دعوة على بريده فيدخل بضغطة واحدة، ويمكن إعادة إرساله من زر ✉. تُطبَّق فوراً دون الحاجة إلى زر الحفظ.') }));
+      el('p', { class: 'small muted', style: 'margin:12px 0 0', text: T('أدمن ثانوي: يدير هذا الهاكاثون. مطّلع: يرى بياناته ونتائجه دون تعديل. يحصل صاحب الصلاحية على رابط دخول شخصي يعمل في كل مرة، ترسله له بالبريد أو واتساب من زر 🔗. تُطبَّق فوراً دون الحاجة إلى زر الحفظ.') }));
     load();
     return box;
   }
@@ -986,22 +986,48 @@
     }
   }
   const grantAndInvite = async (mail) => { const r = await sendInvite(mail); toast(T('مُنحت الصلاحية') + ' — ' + r.msg); };
+  // Personal access link: reusable on any device until renewed; the organizer sends it by email or WhatsApp
+  const accessUrl = (token) => siteBase() + '#a-' + token;
+  async function showAccessLink(mail, fresh) {
+    let token;
+    try { token = await API.accessLink(mail, false); } catch (err) { toast(T('تعذّر إنشاء الرابط: ') + errCode(err)); return; }
+    const old = document.getElementById('linkDlg'); if (old) old.remove();
+    const url = el('input', { type: 'text', readonly: true, dir: 'ltr', class: 'link-url', 'aria-label': T('رابط الدخول') });
+    const set = (t) => { token = t; url.value = accessUrl(t); };
+    set(token);
+    const body = () => T('السلام عليكم،\n\nأُضيفت لك صلاحية على منصة تحكيم جادة ثون. ادخل من رابطك الخاص (يعمل على أي جهاز وفي كل مرة):\n') + accessUrl(token) + T('\n\nالرابط شخصي، فلا تشاركه مع أحد.');
+    const close = () => { dlg.close(); dlg.remove(); };
+    const dlg = el('dialog', { id: 'linkDlg', class: 'link-dlg', 'aria-labelledby': 'linkDlgH' },
+      el('h2', { id: 'linkDlgH', text: fresh ? T('مُنحت الصلاحية — أرسل له رابط الدخول') : T('رابط الدخول') }),
+      el('p', { class: 'small muted', style: 'margin:0' }, T('رابط شخصي لـ '), el('b', { dir: 'ltr', text: mail }), T('. يعمل على أي جهاز وفي كل مرة، دون كلمة مرور، ويمنحه صلاحياته الحالية فقط.')),
+      url,
+      el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
+        el('a', { class: 'btn primary', id: 'linkMail', href: '#', onclick: (ev) => { ev.preventDefault(); location.href = 'mailto:' + encodeURIComponent(mail) + '?subject=' + encodeURIComponent(T('رابط دخولك إلى منصة تحكيم جادة ثون')) + '&body=' + encodeURIComponent(body()); } }, '✉ ' + T('إرسال بالبريد')),
+        el('a', { class: 'btn', id: 'linkWa', href: '#', onclick: (ev) => { ev.preventDefault(); window.open('https://wa.me/?text=' + encodeURIComponent(body()), '_blank', 'noopener'); } }, T('واتساب')),
+        el('button', { class: 'btn', type: 'button', id: 'linkCopy', onclick: () => copyText(url.value) }, T('نسخ الرابط'))),
+      el('div', { class: 'row', style: 'justify-content:space-between;margin-top:4px' },
+        el('button', { class: 'btn ghost small', type: 'button', id: 'linkRenew', onclick: async () => {
+          if (!confirm(T('تجديد الرابط يوقف الرابط الحالي ويُخرج ') + mail + T(' من كل أجهزته. متابعة؟'))) return;
+          try { set(await API.accessLink(mail, true)); toast(T('جُدّد الرابط؛ أرسل الرابط الجديد')); } catch (err) { toast(T('تعذّر التحديث: ') + errCode(err)); }
+        } }, T('تجديد الرابط')),
+        el('button', { class: 'btn', type: 'button', onclick: close }, T('إغلاق'))));
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg); dlg.showModal(); url.select();
+  }
   // One permission line: email, role (editable when allowed), scope note, invite, remove
   function grantRow(email, role, note, onRole, onRemove, reload) {
     return el('div', { class: 'grant-row' },
       el('span', { class: 'g-who' }, el('span', { dir: 'ltr', class: 'ea-email', text: email }), note ? el('span', { class: 'small muted', text: note }) : null),
       onRole ? roleSelect(role, async (v) => { try { await onRole(v); toast(T('حُدّثت الصلاحية')); reload(); } catch (err) { toast(T('تعذّر التحديث: ') + errCode(err)); } })
         : el('span', { class: 'pill ' + role, text: T(ROLE_LABEL[role] || role) }),
-      el('button', { class: 'btn ghost small g-invite', type: 'button', title: T('إعادة إرسال رابط الدعوة'), 'aria-label': T('إعادة إرسال رابط الدعوة إلى ') + email, onclick: async (ev) => {
-        const b = ev.currentTarget; b.disabled = true; toast((await sendInvite(email)).msg); setTimeout(() => { b.disabled = false; }, 4000);
-      } }, '✉ ' + T('دعوة')),
+      S.isSuper ? el('button', { class: 'btn ghost small g-invite', type: 'button', 'aria-label': T('رابط الدخول لـ ') + email, onclick: () => showAccessLink(email) }, '🔗 ' + T('رابط الدخول')) : el('span'),
       onRemove ? el('button', { class: 'icon-btn', type: 'button', 'aria-label': T('إزالة الصلاحية عن ') + email, onclick: async () => {
         try { await onRemove(); toast(T('أُزيلت الصلاحية')); reload(); } catch (err) { toast(T('تعذّر التحديث: ') + errCode(err)); }
       } }, '✕') : el('span'));
   }
   // Main organizers: full access to every program, can create hackathons and grant permissions
   function superCard(rows, reload) {
-    const me = String((S.user && S.user.email) || '').toLowerCase();
+    const me = String(S.myEmail || (S.user && S.user.email) || '').toLowerCase();
     const inp = el('input', { type: 'email', id: 'superEmail', placeholder: 'name@example.com', dir: 'ltr', autocomplete: 'off', 'aria-label': T('بريد المنظّم الرئيسي') });
     const add = async () => {
       const mail = inp.value.trim().toLowerCase();
@@ -1050,7 +1076,7 @@
       try {
         if (scope.value.startsWith('p:')) await API.addProgramAccess(scope.value.slice(2), mail, role.value);
         else await API.addEventAdmin(scope.value.slice(2), mail, role.value);
-        em.value = ''; reload(); await grantAndInvite(mail);
+        em.value = ''; await reload(); showAccessLink(mail, true);
       } catch (err) { toast(/duplicate|unique/i.test(errCode(err)) ? T('لهذا البريد صلاحية على النطاق نفسه؛ غيّرها من القائمة') : T('تعذّر الإضافة: ') + errCode(err)); }
     };
     em.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); add(); } });
@@ -1067,7 +1093,7 @@
         el('div', { class: 'rh' }, el('span', { class: 'pill admin', text: T('أدمن ثانوي') }), el('p', { text: T('يدير الهاكاثونات ضمن نطاقه: الفرق والمحكّمين والمعايير والهوية وحالة التقييم وطلبات التعديل وإعلان الفائزين. لا يُنشئ هاكاثونات ولا يمنح صلاحيات ولا ينقل هاكاثوناً إلى برنامج آخر.') })),
         el('div', { class: 'rh' }, el('span', { class: 'pill viewer', text: T('مطّلع') }), el('p', { text: T('يرى الهاكاثونات ضمن نطاقه ونتائجها كاملة ويصدّر تقاريرها، دون أي تعديل، ولا تظهر له روابط المحكّمين الخاصة.') })),
         el('div', { class: 'rh' }, el('span', { class: 'pill super', text: T('منظّم رئيسي') }), el('p', { text: T('صلاحية كاملة على كل البرامج: ينشئ الهاكاثونات ويمنح الصلاحيات. يُضاف من بطاقة «المنظّمون الرئيسيون».') })),
-        el('p', { class: 'small muted', style: 'margin:0', text: T('الدخول: يصل صاحب الصلاحية رابط دعوة على بريده، وبعدها يدخل من صفحة الإدارة عبر «أرسل لي رابط الدخول».') }))));
+        el('p', { class: 'small muted', style: 'margin:0', text: T('الدخول: لكل صاحب صلاحية رابط دخول شخصي يعمل على أي جهاز وفي كل مرة، ترسله له من زر 🔗 بجانب بريده. المنظّمون الرئيسيون يدخلون ببريدهم.') }))));
     if (acc.err) page.append(el('div', { class: 'notice warn' }, el('p', { text: T('تعذّر تحميل الصلاحيات: ') + acc.err })));
     page.append(superCard(acc.supers || [], reload));
     // Current grants, by program
@@ -1144,9 +1170,14 @@
       return;
     }
     if (!S.user) return renderLogin(page);
+    // A device signed in by a personal link that no longer grants anything: show the reason and the normal sign-in
+    if (!S.isAdmin && (S.user.is_anonymous || !S.user.email)) {
+      if (!S.linkErr) S.linkErr = S.myEmail ? T('لم تعد لديك صلاحية على أي هاكاثون. تواصل مع المنظّم الرئيسي.') : T('هذا الرابط غير صالح أو جُدّد. اطلب رابطك الجديد من المنظّم الرئيسي.');
+      return renderLogin(page);
+    }
     if (!S.isAdmin) {
       page.append(el('div', { class: 'card empty' }, el('h2', { text: T('حسابك ليس ضمن المنظّمين') }),
-        el('p', { text: T('سجّلت الدخول بالبريد ') + (S.user.email || '') + T('. اطلب من المنظّم الرئيسي إضافة بريدك مسؤولاً عن الهاكاثون الخاص بك.') }),
+        el('p', { text: T('سجّلت الدخول بالبريد ') + (S.myEmail || S.user.email || '') + T('. اطلب من المنظّم الرئيسي إضافة بريدك مسؤولاً عن الهاكاثون الخاص بك.') }),
         el('button', { class: 'btn', type: 'button', onclick: async () => { await API.signOut(); await refreshAuth(); render(); } }, T('تسجيل الخروج'))));
       return;
     }
@@ -1563,8 +1594,28 @@
     if (active) { const n = document.getElementById(active); if (n) n.focus({ preventScroll: true }); }
     window.scrollTo(0, keepY);
   }
+  // A team member opens their personal link: sign this device in and bind it to their email
+  async function openAccessLink(token) {
+    try { history.replaceState(null, '', location.pathname + location.search + '#admin'); } catch {}
+    S.route = 'admin'; S.eventId = null; S.linkErr = null;
+    const main = document.getElementById('main'); if (main) main.replaceChildren(el('section', { class: 'page' }, el('div', { class: 'card empty' }, el('h2', { text: T('جارٍ تسجيل الدخول…') }))));
+    try {
+      let u = await API.getUser();
+      if (u && u.email && !u.is_anonymous) { toast(T('أنت مسجّل الدخول ببريدك بالفعل')); }
+      else {
+        if (!u) await API.signInAnon();
+        const em = await API.claimAccess(token);
+        if (!em) S.linkErr = T('هذا الرابط غير صالح أو جُدّد. اطلب رابطك الجديد من المنظّم الرئيسي.');
+      }
+    } catch (err) { S.linkErr = /anonymous|disabled/i.test(errCode(err)) ? T('الدخول بالروابط غير مفعّل بعد. تواصل مع المنظّم الرئيسي.') : T('تعذّر تسجيل الدخول: ') + errCode(err); }
+    await refreshAuth();
+    if (S.isAdmin) { await loadAdmin(true); if (!S.linkErr) toast(T('أهلاً بك')); }
+    render();
+  }
   async function route() {
     const h = decodeURIComponent((location.hash || '').replace(/^#/, ''));
+    const am = /^a-([0-9a-f]{64})$/i.exec(h);
+    if (am) return openAccessLink(am[1].toLowerCase());
     const jm = /^j-([0-9a-f]{32})$/i.exec(h);
     const prevCode = S.code;
     S.code = jm ? jm[1].toLowerCase() : null;

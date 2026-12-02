@@ -33,6 +33,9 @@
     myAccess: async () => ok(await sb.rpc('my_access')),
     // Invitation: the same sign-in link, sent to someone who was just given access (creates their account if needed)
     verifyCode: async (email, token) => ok(await sb.auth.verifyOtp({ email: String(email).trim().toLowerCase(), token: String(token).replace(/\s/g, ''), type: 'email' })),
+    signInAnon: async () => ok(await sb.auth.signInAnonymously()),
+    claimAccess: async (token) => ok(await sb.rpc('claim_access', { p_token: token })),
+    accessLink: async (email, renew) => ok(await sb.rpc('access_link', { p_email: String(email).trim().toLowerCase(), p_renew: !!renew })),
     invite: async (email, redirectTo) => ok(await sb.auth.signInWithOtp({ email: String(email).trim().toLowerCase(), options: { emailRedirectTo: redirectTo, shouldCreateUser: true } })),
     magicLink: async (email, redirectTo) => ok(await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: redirectTo, shouldCreateUser: true } })),
     listEventAdmins: async (eventId) => ok(await sb.from('event_admins').select('email,role,created_at').eq('event_id', eventId).order('created_at')),
