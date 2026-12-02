@@ -176,7 +176,7 @@
     } catch (err) { console.warn(err); }
   }
   async function loadAccess() {
-    try { const [p, e] = await Promise.all([API.listProgramAccess(), API.listAllEventAdmins()]); S.access = { programs: p || [], events: e || [] }; }
+    try { const [p, e, sup] = await Promise.all([API.listProgramAccess(), API.listAllEventAdmins(), API.listSuperAdmins()]); S.access = { programs: p || [], events: e || [], supers: sup || [] }; }
     catch (err) { console.warn(err); S.access = S.access || { programs: [], events: [], err: errCode(err) }; }
   }
   async function refreshAuth() {
@@ -979,6 +979,36 @@
         try { await onRemove(); toast(T('أُزيلت الصلاحية')); reload(); } catch (err) { toast(T('تعذّر التحديث: ') + errCode(err)); }
       } }, '✕') : el('span'));
   }
+  // Main organizers: full access to every program, can create hackathons and grant permissions
+  function superCard(rows, reload) {
+    const me = String((S.user && S.user.email) || '').toLowerCase();
+    const inp = el('input', { type: 'email', id: 'superEmail', placeholder: 'name@example.com', dir: 'ltr', autocomplete: 'off', 'aria-label': T('بريد المنظّم الرئيسي') });
+    const add = async () => {
+      const mail = inp.value.trim().toLowerCase();
+      if (!EMAIL_RE.test(mail)) { toast(T('اكتب بريداً إلكترونياً صحيحاً')); inp.focus(); return; }
+      if (!confirm(T('سيحصل ') + mail + T(' على صلاحية كاملة: كل البرامج والهاكاثونات، وإنشاء هاكاثونات، ومنح الصلاحيات وإزالتها. متابعة؟'))) return;
+      try { await API.addSuperAdmin(mail); inp.value = ''; await grantAndInvite(mail); reload(); }
+      catch (err) { toast(/duplicate/i.test(errCode(err)) ? T('هذا البريد منظّم رئيسي من قبل') : T('تعذّر الإضافة: ') + errCode(err)); }
+    };
+    inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); add(); } });
+    const list = el('div', { class: 'ea-list' });
+    for (const r of rows) {
+      const self = r.email.toLowerCase() === me;
+      list.append(el('div', { class: 'grant-row' },
+        el('span', { class: 'g-who' }, el('span', { dir: 'ltr', class: 'ea-email', text: r.email }), self ? el('span', { class: 'small muted', text: T('أنت') }) : null),
+        el('span', { class: 'pill super', text: T('منظّم رئيسي') }),
+        self ? el('span') : el('button', { class: 'btn ghost small g-invite', type: 'button', 'aria-label': T('إعادة إرسال رابط الدعوة إلى ') + r.email, onclick: async (ev) => { const b = ev.currentTarget; b.disabled = true; toast((await sendInvite(r.email)).msg); setTimeout(() => { b.disabled = false; }, 4000); } }, '✉ ' + T('دعوة')),
+        self ? el('span') : el('button', { class: 'icon-btn', type: 'button', 'aria-label': T('إزالة الصلاحية عن ') + r.email, onclick: async () => {
+          if (!confirm(T('إزالة ') + r.email + T(' من المنظّمين الرئيسيين؟'))) return;
+          try { await API.removeSuperAdmin(r.email); toast(T('أُزيلت الصلاحية')); reload(); } catch (err) { toast(T('تعذّر التحديث: ') + errCode(err)); }
+        } }, '✕')));
+    }
+    return el('div', { class: 'card', id: 'superCard' },
+      el('div', { class: 'sec-title' }, el('h2', { text: T('المنظّمون الرئيسيون') }), el('span', { class: 'small muted tnum', text: rows.length + ' ' + T('شخص') })),
+      el('p', { class: 'small muted', style: 'margin:0 0 10px', text: T('صلاحية كاملة مثلك: كل البرامج والهاكاثونات، ولوحة البرامج، وإنشاء الهاكاثونات، وهذه الصفحة. لا يستطيع أحد إزالة نفسه.') }),
+      list,
+      el('div', { class: 'ea-form', style: 'margin-top:10px' }, inp, el('button', { class: 'btn', type: 'button', id: 'addSuper', onclick: add }, T('+ إضافة منظّم رئيسي'))));
+  }
   function renderAccess(page) {
     const a = S.admin, acc = S.access || { programs: [], events: [] };
     const reload = async () => { await loadAccess(); render(); };
@@ -1016,8 +1046,10 @@
         el('div', { class: 'sec-title' }, el('h2', { text: T('أنواع الصلاحيات') })),
         el('div', { class: 'rh' }, el('span', { class: 'pill admin', text: T('أدمن ثانوي') }), el('p', { text: T('يدير الهاكاثونات ضمن نطاقه: الفرق والمحكّمين والمعايير والهوية وحالة التقييم وطلبات التعديل وإعلان الفائزين. لا يُنشئ هاكاثونات ولا يمنح صلاحيات ولا ينقل هاكاثوناً إلى برنامج آخر.') })),
         el('div', { class: 'rh' }, el('span', { class: 'pill viewer', text: T('مطّلع') }), el('p', { text: T('يرى الهاكاثونات ضمن نطاقه ونتائجها كاملة ويصدّر تقاريرها، دون أي تعديل، ولا تظهر له روابط المحكّمين الخاصة.') })),
-        el('p', { class: 'small muted', style: 'margin:0', text: T('الدخول: يكتب صاحب الصلاحية بريده في صفحة الإدارة ويضغط «أرسل لي رابط الدخول».') }))));
+        el('div', { class: 'rh' }, el('span', { class: 'pill super', text: T('منظّم رئيسي') }), el('p', { text: T('صلاحية كاملة على كل البرامج: ينشئ الهاكاثونات ويمنح الصلاحيات. يُضاف من بطاقة «المنظّمون الرئيسيون».') })),
+        el('p', { class: 'small muted', style: 'margin:0', text: T('الدخول: يصل صاحب الصلاحية رابط دعوة على بريده، وبعدها يدخل من صفحة الإدارة عبر «أرسل لي رابط الدخول».') }))));
     if (acc.err) page.append(el('div', { class: 'notice warn' }, el('p', { text: T('تعذّر تحميل الصلاحيات: ') + acc.err })));
+    page.append(superCard(acc.supers || [], reload));
     // Current grants, by program
     const q = (S.accessQ || '').trim().toLowerCase();
     const search = el('input', { type: 'search', id: 'accessSearch', placeholder: T('ابحث بالبريد أو البرنامج أو الهاكاثون'), 'aria-label': T('بحث') }); search.value = S.accessQ || '';
