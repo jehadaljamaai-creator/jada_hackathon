@@ -236,8 +236,8 @@
       else if (!logo && curSrc) { mk.replaceChildren(T('ج')); mk.classList.remove('has-logo'); }
     }
     const title = (b.title || '').trim();
-    if (bn) bn.textContent = title || T('منصة تحكيم جادة ثون');
-    document.title = title ? title + ' · ' + T('منصة التحكيم') : T('منصة تحكيم جادة ثون');
+    if (bn) bn.textContent = title || T('منصة التحكيم');
+    document.title = title ? title + ' · ' + T('منصة التحكيم') : T('منصة التحكيم');
     const nReq = S.isAdmin ? (S.admin.overview ? [...S.admin.overview.values()].reduce((n, o) => n + (Number(o.requests) || 0), 0) : (S.admin.requests[S.admin.viewId] || []).length) : 0;
     $('#adminTab').textContent = nReq ? T('الإدارة (') + nReq + ')' : T('الإدارة');
     document.querySelectorAll('.tab').forEach((t) => {
@@ -879,7 +879,7 @@
       pal.map((c) => el('button', { type: 'button', class: 'swatch', style: 'background:' + c, title: c, 'aria-label': c, onclick: (ev) => { b[ev.shiftKey ? 'secondary' : 'primary'] = c; mark(); render(); } }))) : null;
 
     const title = el('input', { type: 'text', id: 'brandTitle', placeholder: T('مثال: جادة ثون'), maxlength: '80' }); title.value = b.title || '';
-    title.addEventListener('input', () => { b.title = title.value; mark(); const bn = document.querySelector('.brand-name'); if (bn) bn.textContent = title.value.trim() || T('منصة تحكيم جادة ثون'); });
+    title.addEventListener('input', () => { b.title = title.value; mark(); const bn = document.querySelector('.brand-name'); if (bn) bn.textContent = title.value.trim() || T('منصة التحكيم'); });
 
     return el('div', { class: 'card brand-card', id: 'brandCard' },
       el('div', { class: 'sec-title' }, el('h2', { text: T('هوية البرنامج') }), el('span', { class: 'small muted', text: T('تنعكس على شاشات المحكّمين والإدارة والنتائج') })),
@@ -1001,7 +1001,7 @@
     pw.value = genPassword();
     const err = el('p', { class: 'err', hidden: true });
     const done = el('div', { hidden: true });
-    const msg = () => T('السلام عليكم،\n\nأُنشئ لك حساب على منصة تحكيم جادة ثون:\n') + siteBase() + '#admin' + T('\nالبريد: ') + mail + T('\nكلمة المرور: ') + pw.value + T('\n\nيمكنك تغيير كلمة المرور بعد الدخول من زر «كلمة المرور».');
+    const msg = () => T('السلام عليكم،\n\nأُنشئ لك حساب على منصة التحكيم:\n') + siteBase() + '#admin' + T('\nالبريد: ') + mail + T('\nكلمة المرور: ') + pw.value + T('\n\nيمكنك تغيير كلمة المرور بعد الدخول من زر «كلمة المرور».');
     const save = el('button', { class: 'btn primary', type: 'button', id: 'staffPassSave', onclick: async () => {
       err.hidden = true;
       if (pw.value.length < 8) { err.textContent = T('كلمة المرور قصيرة؛ استخدم 8 أحرف على الأقل.'); err.hidden = false; return; }
@@ -1015,7 +1015,7 @@
     const gen = el('button', { class: 'btn', type: 'button', onclick: () => { pw.value = genPassword(); } }, T('توليد'));
     done.append(el('p', { class: 'small', style: 'margin:0 0 8px;color:var(--ok)', text: T('جاهز. أرسل له البريد وكلمة المرور:') }),
       el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
-        el('a', { class: 'btn primary', href: '#', onclick: (ev) => { ev.preventDefault(); location.href = 'mailto:' + encodeURIComponent(mail) + '?subject=' + encodeURIComponent(T('بيانات دخولك إلى منصة تحكيم جادة ثون')) + '&body=' + encodeURIComponent(msg()); } }, '✉ ' + T('إرسال بالبريد')),
+        el('a', { class: 'btn primary', href: '#', onclick: (ev) => { ev.preventDefault(); location.href = 'mailto:' + encodeURIComponent(mail) + '?subject=' + encodeURIComponent(T('بيانات دخولك إلى منصة التحكيم')) + '&body=' + encodeURIComponent(msg()); } }, '✉ ' + T('إرسال بالبريد')),
         el('a', { class: 'btn', href: '#', onclick: (ev) => { ev.preventDefault(); window.open('https://wa.me/?text=' + encodeURIComponent(msg()), '_blank', 'noopener'); } }, T('واتساب')),
         el('button', { class: 'btn', type: 'button', onclick: () => copyText(msg()) }, T('نسخ'))));
     const dlg = el('dialog', { id: 'pwdDlg', class: 'link-dlg', 'aria-labelledby': 'pwdDlgH' },
@@ -1035,14 +1035,14 @@
     const url = el('input', { type: 'text', readonly: true, dir: 'ltr', class: 'link-url', 'aria-label': T('رابط الدخول') });
     const set = (t) => { token = t; url.value = accessUrl(t); };
     set(token);
-    const body = () => T('السلام عليكم،\n\nأُضيفت لك صلاحية على منصة تحكيم جادة ثون. ادخل من رابطك الخاص (يعمل على أي جهاز وفي كل مرة):\n') + accessUrl(token) + T('\n\nالرابط شخصي، فلا تشاركه مع أحد.');
+    const body = () => T('السلام عليكم،\n\nأُضيفت لك صلاحية على منصة التحكيم. ادخل من رابطك الخاص (يعمل على أي جهاز وفي كل مرة):\n') + accessUrl(token) + T('\n\nالرابط شخصي، فلا تشاركه مع أحد.');
     const close = () => { dlg.close(); dlg.remove(); };
     const dlg = el('dialog', { id: 'linkDlg', class: 'link-dlg', 'aria-labelledby': 'linkDlgH' },
       el('h2', { id: 'linkDlgH', text: fresh ? T('مُنحت الصلاحية — أرسل له رابط الدخول') : T('رابط الدخول') }),
       el('p', { class: 'small muted', style: 'margin:0' }, T('رابط شخصي لـ '), el('b', { dir: 'ltr', text: mail }), T('. يعمل على أي جهاز وفي كل مرة، دون كلمة مرور، ويمنحه صلاحياته الحالية فقط.')),
       url,
       el('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' },
-        el('a', { class: 'btn primary', id: 'linkMail', href: '#', onclick: (ev) => { ev.preventDefault(); location.href = 'mailto:' + encodeURIComponent(mail) + '?subject=' + encodeURIComponent(T('رابط دخولك إلى منصة تحكيم جادة ثون')) + '&body=' + encodeURIComponent(body()); } }, '✉ ' + T('إرسال بالبريد')),
+        el('a', { class: 'btn primary', id: 'linkMail', href: '#', onclick: (ev) => { ev.preventDefault(); location.href = 'mailto:' + encodeURIComponent(mail) + '?subject=' + encodeURIComponent(T('رابط دخولك إلى منصة التحكيم')) + '&body=' + encodeURIComponent(body()); } }, '✉ ' + T('إرسال بالبريد')),
         el('a', { class: 'btn', id: 'linkWa', href: '#', onclick: (ev) => { ev.preventDefault(); window.open('https://wa.me/?text=' + encodeURIComponent(body()), '_blank', 'noopener'); } }, T('واتساب')),
         el('button', { class: 'btn', type: 'button', id: 'linkCopy', onclick: () => copyText(url.value) }, T('نسخ الرابط')),
         el('button', { class: 'btn ghost', type: 'button', id: 'linkToPwd', onclick: () => { close(); showPasswordDialog(mail, false); } }, '🔑 ' + T('أو بريد وكلمة مرور'))),
